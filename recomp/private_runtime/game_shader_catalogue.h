@@ -4,6 +4,7 @@
 static void shader_preload_finish(Obj *s, const SmOptions *opt, uint32_t variant) {
     ShaderEntry *current = get_shader_variant(s, opt, variant);
     extern uint32_t carbon_coat_cache_variant(uint64_t, uint32_t);
+    extern void carbon_coat_refresh_cache(void);
     uint32_t selected = carbon_coat_cache_variant(s->tokens_hash, variant);
     const char *value = getenv("NFS_CARBON_COAT");
     char *saved = value ? strdup(value) : NULL;
@@ -14,6 +15,7 @@ static void shader_preload_finish(Obj *s, const SmOptions *opt, uint32_t variant
     for (int finish = 0; finish < 3; ++finish) {
         setenv("NFS_CARBON_COAT", finish ? "1" : "0", 1);
         setenv("NFS_CARBON_MATERIALS", finish == 2 ? "1" : "0", 1);
+        carbon_coat_refresh_cache();
         uint32_t other = carbon_coat_cache_variant(s->tokens_hash, variant);
         if (other == selected) continue;
         uint64_t key = fnv(&current->opt, sizeof current->opt, s->tokens_hash);
@@ -31,6 +33,7 @@ static void shader_preload_finish(Obj *s, const SmOptions *opt, uint32_t variant
     else unsetenv("NFS_CARBON_COAT");
     if (saved_materials) { setenv("NFS_CARBON_MATERIALS", saved_materials, 1); free(saved_materials); }
     else unsetenv("NFS_CARBON_MATERIALS");
+    carbon_coat_refresh_cache();
 }
 
 static void shader_preload_variant(Obj *s, const SmOptions *opt, uint32_t variant) {

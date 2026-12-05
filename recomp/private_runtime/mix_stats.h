@@ -16,10 +16,17 @@ static void private_mix_frame(uint64_t frame) {
 #if PRIVATE_CARBON_SKIPFE
     if(!private_mix_file)return;
     uint64_t now=host_ticks();
+    uint32_t flow=M32(0x00A99BBCu), race=M32(0x00A98284u);
+    /* StartRaceTimers (0065BC50 -> 006411D0) sets GRaceStatus +6A2C. */
+    int timer_running=flow==6 && race && M8(race+0x6A2Cu) && !M32(0x00B4D964u);
+    static int previous_timer_running;
+    if(timer_running && !previous_timer_running)
+        diag_event("carbon race timer: start frame=%llu",(unsigned long long)frame);
+    previous_timer_running=timer_running;
     /* One buffered timestamp per Present permits equal wall-time windows in
      * private diagnostic A/B runs; no session timing claim is implied. */
     if(private_frame_times)fprintf(private_frame_times,"%llu\t%llu\t%u\n",
-            (unsigned long long)now,(unsigned long long)frame,M32(0x00A99BBCu));
+            (unsigned long long)now,(unsigned long long)frame,flow);
     if(private_mix_last && now-private_mix_last<1000000000ull)return;
     private_mix_last=now;
     int dsound_mix_rms(double [6],uint64_t *,uint64_t *,double *);
@@ -45,7 +52,7 @@ static void private_mix_frame(uint64_t frame) {
             now/1e9,(unsigned long long)frame,have?"":"(n/a) ",
             rms[0],rms[1],rms[2],rms[3],rms[4],rms[5],
             (unsigned long long)clipped,(unsigned long long)limited,
-            M32(0x00A99BBCu),buffers,playing,voices,capacity,channels,
+            flow,buffers,playing,voices,capacity,channels,
             (unsigned long long)ac[0],(unsigned long long)ac[1],(unsigned long long)ac[2],ap[0],
             (unsigned long long)ac[3],(unsigned long long)ac[4],ap[1]);
     fflush(private_mix_file);

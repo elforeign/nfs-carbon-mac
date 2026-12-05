@@ -4,6 +4,8 @@ Good fixture: bound 4,165, 167x365; shortened rectangle: bound 2,412,
 167x159, rejected. Checker mutations cover bytes, zones, pool, missing rows,
 heap, Y00 allocation, overlay, grid and Rockport coordinates independently.
 Live control: good bound 4,165 vs broken 2,412; ground misses 0/95 vs 63/64.
+Combined: final coast tile binds 4,179 in 167x204. Its 159-column fixture
+retains all serialized cells and fails the checker, as does the legacy control.
 Unset/0/diag-off probe: zero guest reads and zero logs; original called once.
 Exit 3 when the private pair or generated host headers are absent.
 """
@@ -100,6 +102,16 @@ def checker_tests():
     def result(data=good, peak=600.):
         return check.summarize(data, rows, sizes, clock, peak, rockport=True)
     assert result()['passed'], result()
+
+    combined = copy.deepcopy(good)
+    combined['grids'][-1].update(cgrd=(167, 204), grid=(167, 204),
+                                 rect=(2600, 0, 0, 204, 167), bound=4179)
+    assert check.summarize(combined, rows, sizes, clock, 600.,
+                           merged_grid=check.COMBINED_GRID)['passed']
+    combined['grids'][-1].update(grid=(167, 159), rect=(2600, 0, 0, 159, 167), bound=2812)
+    shortened = check.summarize(combined, rows, sizes, clock, 600.,
+                                 merged_grid=check.COMBINED_GRID)
+    assert not shortened['passed'] and any(f.startswith('merged grid differs') for f in shortened['failures'])
     mutants = []
     for field, value in [('bytes', 1), ('zones', (309, 99)), ('pool', 1), ('skipped', 1),
                          ('sections', frozenset((2500, 2400, 2600)))]:

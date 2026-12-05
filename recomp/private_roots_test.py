@@ -33,6 +33,9 @@ ORIGINAL_PATH_SHA = "a0ddf5c3e3f337579541f2561b7831cf8caab7578f37623cfa1d118d241
 C = r'''
 #include <stdio.h>
 #include "roots.h"
+#if defined(NFS_GAME_PRIVATE) && NFS_GAME == NFS_GAME_PRIVATE
+const char *world_choice_profile(void) { return NULL; }
+#endif
 const char *game_dir;
 int main(int argc, char **argv) {
     if (argc > 1) game_dir = argv[1];
@@ -98,7 +101,7 @@ def build(d, name, flags, broken_roots):
     src = d / ("src_" + name)
     src.mkdir()
     (src / "roots.h").write_text(header(broken_roots))
-    for f in ("bundle_roots.h", "game_select.h"):
+    for f in ("bundle_roots.h", "game_select.h", "world_choice.h"):
         (src / f).write_bytes((RUNTIME / f).read_bytes())
     (src / "t.c").write_text(C)
     binary = d / ("bin_" + name)

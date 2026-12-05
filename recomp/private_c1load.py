@@ -38,6 +38,13 @@ PAIR_SHA256 = {
     'L5RA.BUN': 'cc154fc5746163678b855231301857105de67c50644527171228973172fa3b7e',
     'STREAML5RA.BUN': 'd557254bd412fd8033c717cde955d54f823f9330894e10e01f59e4f38bb57bcd',
 }
+# Combined preparation with the coast shift and street lamps.
+COMBINED_PAIR_SHA256 = {
+    'L5RA.BUN': '9bd601b8908326cd99ff8c004db01cce97d5b42236333ce0f4beed6c448421f8',
+    'STREAML5RA.BUN': '5eec9ed0205fd7dd610d4a78eb77359287a4d0361c873702ca29765ccd9b4ed4',
+}
+MERGED_GRID = (365, 4165)
+COMBINED_GRID = (204, 4179)
 # C3 pair includes converted prop rows and GlossyWindow GLASS_REFLECT with
 # retained/reordered normals and the source-effect-5/1 identity words.
 C3_PAIR_SHA256 = {
@@ -62,9 +69,16 @@ def verify_pair(tracks, hashes=PAIR_SHA256):
             raise ValueError(f'{name} SHA-256 {actual} != {expected}')
 
 
+def c1_pair(tracks):
+    index = hashlib.sha256((tracks / 'L5RA.BUN').read_bytes()).hexdigest()
+    hashes = COMBINED_PAIR_SHA256 if index == COMBINED_PAIR_SHA256['L5RA.BUN'] else PAIR_SHA256
+    verify_pair(tracks, hashes)
+    return hashes
+
+
 def world_rows(tracks, pinned=True):
     if pinned:
-        verify_pair(tracks)
+        c1_pair(tracks)
     index = TrackIndex((tracks / 'L5RA.BUN').read_bytes())
     index.validate((tracks / 'STREAML5RA.BUN').stat().st_size)
     table = visibility.read(visibility.payload_of(index))
@@ -79,9 +93,13 @@ def world_rows(tracks, pinned=True):
     return rows, sizes
 
 
-def broken_index(tracks, out, *, hashes=PAIR_SHA256):
+def broken_index(tracks, out, *, hashes=None):
     """Change exactly the serialized rectangle width; clone the stream."""
-    verify_pair(tracks, hashes)
+    if hashes is None:
+        hashes = c1_pair(tracks)
+    else:
+        verify_pair(tracks, hashes)
+    columns, _ = COMBINED_GRID if hashes == COMBINED_PAIR_SHA256 else MERGED_GRID
     from collision import CDAT, RECT
     from region import collision_body, collision_tags
     index = TrackIndex((tracks / 'L5RA.BUN').read_bytes())
@@ -94,7 +112,7 @@ def broken_index(tracks, out, *, hashes=PAIR_SHA256):
     tag = collision_tags(raw, CDAT)[RECT]
     offset = len(part.payload) - len(raw) + tag[3]
     data = bytearray(part.payload)
-    if struct.unpack_from('<5H', data, offset) != (2600, 0, 0, 365, 167):
+    if struct.unpack_from('<5H', data, offset) != (2600, 0, 0, columns, 167):
         raise ValueError('merged rectangle required')
     struct.pack_into('<H', data, offset + 6, 159)
     index.parts[i] = Chunk(part.kind, bytes(data), part.offset)
@@ -106,9 +124,15 @@ def broken_index(tracks, out, *, hashes=PAIR_SHA256):
 
 
 def broken_c3(tracks, out):
-    """Remove only 220/260 from row 326, retaining its stride and spare bytes."""
-    verify_pair(tracks, C3_PAIR_SHA256)
-    index = TrackIndex((tracks / 'L5RA.BUN').read_bytes())
+    """Remove two crossing sections, retaining the visibility row's stride and spare bytes."""
+    original = (tracks / 'L5RA.BUN').read_bytes()
+    if hashlib.sha256(original).hexdigest() == COMBINED_PAIR_SHA256['L5RA.BUN']:
+        # The Palmont-side coast row loads the ground and the deck scene.
+        hashes, row_number, removed = COMBINED_PAIR_SHA256, 924, (1597, 1900)
+    else:
+        hashes, row_number, removed = C3_PAIR_SHA256, 326, (220, 260)
+    verify_pair(tracks, hashes)
+    index = TrackIndex(original)
     container = next(c for c in index.parts if c.kind == visibility.CONTAINER)
     raw = bytearray(container.payload)
     # Locate the row in its serialized child rather than rebuilding the pair.
@@ -117,26 +141,25 @@ def broken_c3(tracks, out):
                  if c.kind == visibility.ROWS)
     pos = child.offset - (container.offset + 8) + 8
     for row in visibility.read_rows(child.payload):
-        if row.number == 326:
-            if not {220, 260} <= set(row.entries):
-                raise ValueError('row 326 must contain both control sections')
-            entries = tuple(n for n in row.entries if n not in (220, 260))
+        if row.number == row_number:
+            if not set(removed) <= set(row.entries):
+                raise ValueError(f'row {row_number} must contain both control sections')
+            entries = tuple(n for n in row.entries if n not in removed)
             struct.pack_into('<h', raw, pos + 16, len(entries))
             struct.pack_into(f'<{len(entries)}h', raw, pos + 18, *entries)
             break
         pos += len(row.encode())
     else:
-        raise ValueError('row 326 absent')
+        raise ValueError(f'row {row_number} absent')
     index.parts[index.parts.index(container)] = Chunk(container.kind, bytes(raw), container.offset)
-    original = (tracks / 'L5RA.BUN').read_bytes()
     changed = index.encode()
     before = visibility.read(container.payload)
     after = visibility.read(visibility.payload_of(TrackIndex(changed)))
     if len(original) != len(changed) or len(before.rows) != len(after.rows):
         raise ValueError('control changed archive layout')
     for a, b in zip(before.rows, after.rows):
-        if a.number == 326:
-            if b.entries != tuple(n for n in a.entries if n not in (220, 260)):
+        if a.number == row_number:
+            if b.entries != tuple(n for n in a.entries if n not in removed):
                 raise ValueError('control row delta differs')
         elif a != b:
             raise ValueError('control changed another row')
@@ -149,9 +172,9 @@ def broken_c3(tracks, out):
     (out / 'L5RA.BUN').write_bytes(changed)
     subprocess.run(['cp', '-c', str(tracks / 'STREAML5RA.BUN'),
                     str(out / 'STREAML5RA.BUN')], check=True)
-    verify_pair(out, dict(C3_PAIR_SHA256, **{'L5RA.BUN': hashlib.sha256(changed).hexdigest()}))
+    verify_pair(out, dict(hashes, **{'L5RA.BUN': hashlib.sha256(changed).hexdigest()}))
     return dict(out=str(out), changed_bytes=len(delta), first_byte=min(delta), last_byte=max(delta),
-                removed=[220, 260], other_bytes_identical=True)
+                removed=list(removed), other_bytes_identical=True)
 
 
 def parse(lines):
@@ -234,7 +257,7 @@ def heap_peak(lines):
     return max(values, default=None)
 
 
-def summarize(data, rows, sizes, clock, peak, retail=False, rockport=False):
+def summarize(data, rows, sizes, clock, peak, retail=False, rockport=False, *, merged_grid=MERGED_GRID):
     failures = []
     samples = data['samples']
     if not samples:
@@ -279,14 +302,16 @@ def summarize(data, rows, sizes, clock, peak, retail=False, rockport=False):
         failures.append(f'pool-7 bytes {pool7} > {WORLD_SHARE}')
     grids = data['grids']
     grid = grids[-1] if grids else None
+    columns, bound_count = merged_grid
     if grid is None:
         failures.append('no grid observation')
     elif retail:
         bound = [g for g in grids if g['bound']]
         if not bound or any(g['tile'] not in range(2590, 2599) or g['cgrd'] != (167, 159) for g in bound):
             failures.append('retail tile/CGrd differs')
-    elif (grid['tile'] != 2600 or grid['cgrd'] != (167, 365) or grid['grid'] != (167, 365)
-          or grid['bound'] != 4165 or grid['rect'] != (2600, 0, 0, 365, 167) or grid['cell'] != 96):
+    elif (grid['tile'] != 2600 or grid['cgrd'] != (167, columns)
+          or grid['grid'] != (167, columns) or grid['bound'] != bound_count
+          or grid['rect'] != (2600, 0, 0, columns, 167) or grid['cell'] != 96):
         failures.append(f'merged grid differs: {grid["line"]}')
     if retail and data['overlays']:
         failures.append('retail overlay opened')
@@ -455,9 +480,12 @@ def main(argv=None):
             return 0
         if not args.summary:
             parser.error('--summary required unless --broken-index')
+        merged_grid = MERGED_GRID
         if args.c3:
             verify_pair(args.tracks, C3_PAIR_SHA256)
-        rows, sizes = world_rows(args.tracks, pinned=not (args.retail or args.c3))
+        elif not args.retail and c1_pair(args.tracks) == COMBINED_PAIR_SHA256:
+            merged_grid = COMBINED_GRID
+        rows, sizes = world_rows(args.tracks, pinned=False)
         diag = args.summary if args.summary.is_dir() else args.summary.parent
         with (diag / 'events.log').open() as stream:
             data = parse(stream)
@@ -468,7 +496,8 @@ def main(argv=None):
                 clock = clocks(stream)
             with (diag / 'heap.log').open() as stream:
                 peak = heap_peak(stream)
-            result = summarize(data, rows, sizes, clock, peak, args.retail, args.rockport)
+            result = summarize(data, rows, sizes, clock, peak, args.retail, args.rockport,
+                               merged_grid=merged_grid)
         fault_files = [p.name for pattern in ('hang_*.txt', 'stall_*.txt', '*crash*') for p in diag.glob(pattern)]
         if fault_files:
             result['failures'].append(f'fault files: {fault_files}')

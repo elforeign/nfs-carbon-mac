@@ -21,6 +21,8 @@ against the authored record as MW Original uploads it: max dxy 1.26e-8,
 RGB error 2.98e-8; the old always-Neutral blend fails 536/540, max dxy .1766.
 Cards isolate direct/ambient before bake, fog, specular and post composition;
 retail shader transport and Metal checks above prove the material gains.
+Moon orbit: midnight bearing .000001909 deg (limit .1); fixed-c5 93.748743585.
+Restoring the D65-only upload gate must fail the ordinary-profile orbit check.
 Private assets absent: exit 3; no game is launched.
 """
 from pathlib import Path
@@ -273,8 +275,8 @@ uint32_t call_guest(Cpu *c,uint32_t fn,int n,const uint32_t *args) {
         c->eax=0x777; c->esp+=80; return 0;
     }
     if (args[1]==17) {
-        assert(fn==0xf1005678u && args[3]==2u);
-        memcpy(disc,G+args[2],sizeof disc);
+        assert(fn==0xf1005678u && (args[3]==1u || args[3]==2u));
+        memcpy(disc,G+args[2],args[3]*16);
         c->eax=0x777; c->esp+=80; return 0;
     }
     assert(args[3]==3u);
@@ -304,6 +306,36 @@ int main(int argc,char **argv) {
     M32(0x3000)=0x4000; M32(0x4000+94*4)=0xf1001234; M32(0x4000+109*4)=0xf1005678;
     carbon_dn_write(c.ecx+8,0.5f); carbon_dn_write(c.ecx+0xc,0); carbon_dn_write(c.ecx+0x10,0.5f);
     carbon_dn_write(0xA99A5C,0.25f); carbon_dn_write(c.ecx+0x170,123);
+    if (argc==3 && !strcmp(argv[1],"moon")) {
+        carbon_dn_write(c.ecx+0xc,3.27999997f);
+        carbon_daynight_advance(&c,native_advance);
+        carbon_daynight_blend(&c,native_blend);
+        c.esp=0x9000;
+        carbon_daynight_sky(&c,native_pass);
+        int moving=lighting_mode_d65() || !getenv("NFS_CARBON_MOON_ORBIT") ||
+            (strcasecmp(getenv("NFS_CARBON_MOON_ORBIT"),"off") && strcmp(getenv("NFS_CARBON_MOON_ORBIT"),"0"));
+        uint32_t tokens[441], count=0;
+        FILE *f=fopen(argv[2],"rb");CHECK(f && fread(tokens,4,441,f)==441);fclose(f);
+        uint32_t *sky=carbon_daynight_shader(tokens,441,&count);
+        CHECK(sky && count==(uint32_t)(465+(lighting_mode_d65()?9:0)+(moving?10:0)));
+        free(sky);
+        double native_centre[]={-50000,60000,30000};
+        // Independent midnight bearing from the constructor azimuth and tilt.
+        double ray[]={-sin(3.27999997)*sin(.5),cos(3.27999997)*sin(.5),cos(.5)};
+        double dot=0,length=0;
+        for(int k=0;k<3;++k) {
+            double centre=disc[0][3]==1?disc[0][k]:native_centre[k];
+            dot+=centre*ray[k];length+=centre*centre;
+            CHECK(disc[1][k]==(lighting_mode_d65()?.992098f:0));
+        }
+        double error=acos(fmax(-1,fmin(1,dot/sqrt(length))))*180/acos(-1);
+        printf("CARBON MOON moving=%d angular_error=%.9f deg\n",moving,error);
+        CHECK(moving ? error<=.1 : fabs(error-93.748744)<.0001);
+        CHECK((disc[0][3]==1)==moving);
+        carbon_dn_clock.blended=0;
+        carbon_dn_moon_constants(&c);CHECK(disc[0][3]==0);
+        free(G);return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"modes")) {
         carbon_dn_write(0xA99A5C,0);
         carbon_daynight_advance(&c,native_advance);
@@ -435,6 +467,11 @@ int main(int argc,char **argv) {
 
 
 def native_fixture(out):
+    from recomp import PE
+    image = json.loads((HERE/'out/carbon/image.json').read_text())
+    pe = PE(image['exe'], expected_sha256=image['sha256'])
+    moon_tokens = out/'moon-tokens.bin'
+    moon_tokens.write_bytes(pe.read(0x00C0F794, 1764))
     source = (HERE/'private_runtime/carbon_daynight.h').read_text()
     (out/'carbon_daynight_shader.h').write_text((HERE/'private_runtime/carbon_daynight_shader.h').read_text())
     (out/'carbon_daynight_sky.h').write_text((HERE/'private_runtime/carbon_daynight_sky.h').read_text())
@@ -461,6 +498,20 @@ def native_fixture(out):
                 if hour == 12: os.environ.pop('NFS_DAYNIGHT', None)
                 else: os.environ['NFS_DAYNIGHT'] = 'on'
                 print(name+': '+run([binary, n, phase], expected=0 if name == 'good' else 1))
+        (out/'native.inc').write_text(source)
+        orbit_env = dict(os.environ, NFS_DAYNIGHT='on', NFS_WORLD_LIGHTING='original', NFS_TEST_DAYNIGHT_HOUR='0')
+        orbit_env.pop('NFS_CARBON_MOON_ORBIT', None)
+        for setting in (None, 'off', '0', 'on', '1', 'ON', 'invalid'):
+            env = dict(orbit_env)
+            if setting is not None: env['NFS_CARBON_MOON_ORBIT'] = setting
+            print(f'orbit={setting}: '+run([out/'native-good', 'moon', moon_tokens], env=env))
+        print('D65 orbit default: '+run([out/'native-good', 'moon', moon_tokens], env={**orbit_env, 'NFS_WORLD_LIGHTING': 'neutral-d65'}))
+        broken = source.replace('if (!carbon_dn_on() || !carbon_dn_moon_on()) return;', 'if (!lighting_mode_d65()) return;')
+        assert broken != source
+        (out/'native.inc').write_text(broken)
+        binary = out/'native-fixed-moon'
+        run([*base, ROOT/'runtime/daynight.c', ROOT/'runtime/daynight_clock.c', '-o', binary])
+        print('D65-only moon control: '+run([binary, 'moon', moon_tokens], expected=1, env={**orbit_env, 'NFS_CARBON_MOON_ORBIT': 'on'}))
         (out/'native.inc').write_text(source)
         for hour, isolate in ((12,False), (6.379999,False), (0,False), (0,True)):
             env = dict(os.environ, NFS_WORLD_LIGHTING='neutral-d65', NFS_TEST_DAYNIGHT_HOUR=str(hour))
@@ -717,6 +768,9 @@ def colour_fixture(out):
     (out/'native.inc').write_text(source)
 
 def main(effects=HERE/'out/carbon/effects'):
+    image = HERE/'out/carbon/image.json'
+    if not image.is_file() or not Path(json.loads(image.read_text())['exe']).is_file():
+        print('SKIP: private sky image absent'); return 3
     corpus = [next(iter(effects.glob('*'+name+'*.bin')), None) for name in
               ('IDI_WORLD_FX_', 'IDI_WORLDNORMALMAP_FX_', 'IDI_WORLDREFLECT_FX_')]
     if any(p is None for p in corpus) or not (ROOT/'host/shaders/build/libsmtranslate.a').exists():

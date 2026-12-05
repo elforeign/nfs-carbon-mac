@@ -14,6 +14,8 @@ Translated originals and their constant bytes are pinned independently of
 the implementation registry. Native pause ownership, wraparound, x87 carry,
 register/stack parity and cap Off/change/stall/GIL ordering are covered.
 The native long-frame timestep clamp is retained, independently of host pacing.
+Pacing accounting: the native wait contributes 16,666,666 ns of pacing and
+250,000 ns of GIL reacquisition. The original path records zero for both.
 Exit 3 without Carbon outputs. Dependencies: game_menu_hold.h,
 game_pacing_settings.h, game_picture_present.h, carbon_picture_clock.c,
 features/picture_04.json and hooks/picture_04.json.
@@ -61,16 +63,19 @@ uint8_t *G;
 int diag_on;
 int carbon_simrate_enabled(void) { return 0; }
 int carbon_sim_hz(void) { return 60; }
+void carbon_simrate_real_time(void) {}
 void diag_event(const char *fmt,...) { (void)fmt; }
 void diag_warp_pass(Cpu *c) { (void)c; }
 static int is_open, sound_calls;
 static uint64_t fake_now=1000000000ull, waited;
+static uint64_t reacquire_ns;
+uint64_t diag_idle_ns[IDLE_N];
 static int released, waits;
 static unsigned clock_reads, limit_queries;
 uint64_t host_ticks(void) { ++clock_reads; return fake_now; }
 PerfFrame perf_frames[PERF_RING]; volatile uint64_t perf_nframes;   /* carbon_fe_probe.h, never reached with diag off */
 void gil_release(void) { if(released) abort(); released=1; }
-void gil_acquire(void) { if(!released) abort(); released=0; }
+void gil_acquire(void) { if(!released) abort(); released=0; fake_now+=reacquire_ns; }
 static double limit_ms;
 double render_loop_limit_ms(void) { ++limit_queries; return limit_ms; }
 #define mach_wait_until fixture_wait
@@ -131,6 +136,7 @@ static void prepare(float dt) {
     CHECK(c.esp==0x80004 && c.ebx==17 && c.esi==29 && c.edi==31 && c.ebp==37 && c.top==0);
 }
 int main(void) {
+    setenv("NFS_CARBON_PRECISE_PACE","0",1);  /* the plain absolute wait these fixtures model */
     G=calloc(1,0xC00000);CHECK(G);
     const int rates[]={30,60,120,240};
     int rates_ok=1;
@@ -197,8 +203,15 @@ int main(void) {
     reset();Cpu c=cpu(),saved=c;is_open=1;portmenu_pass(&c);CHECK(!memcmp(&c,&saved,sizeof c));
     is_open=0;portmenu_pass(&c);
     /* Fake monotonic clock, real ns-to-Mach conversion; no wall-clock deadline. */
-    limit_ms=1000.0/60;carbon_frame_limit_apply(2);carbon_picture_wait();
+    limit_ms=1000.0/60;carbon_frame_limit_apply(2);
+    uint64_t start=fake_now;
+    reacquire_ns=250000;
+    carbon_picture_wait();
     CHECK(waits==2 && !released && carbon_deadline==1016666667ull);
+    printf("Pacing accounting: sleep=%llu ns gil=%llu ns\n",
+           (unsigned long long)diag_idle_ns[IDLE_SLEEP],(unsigned long long)diag_idle_ns[IDLE_GIL]);
+    CHECK(diag_idle_ns[IDLE_SLEEP]==fake_now-start-reacquire_ns && diag_idle_ns[IDLE_GIL]==reacquire_ns);
+    reacquire_ns=0;
     uint64_t old=carbon_deadline;fake_now+=1000000;carbon_picture_wait();
     CHECK(carbon_deadline==old+16666667ull);
     fake_now+=1000000000;carbon_picture_wait();CHECK(carbon_deadline>fake_now-100);
@@ -239,7 +252,8 @@ def main():
     present = (PRIVATE / 'game_picture_present.h').read_text()
     assert 'if (*carbon_frame_limit_choice || carbon_simrate_enabled()) carbon_picture_wait();' in present
     assert present.index('present();') < present.index('carbon_picture_wait();', present.index('present();'))
-    for variant in ('good', 'minimum-one', 'sticky-hold', 'startup-latch', 'aa-no-poll', 'no-look-hold', 'prepaused-sound-leak'):
+    for variant in ('good', 'minimum-one', 'sticky-hold', 'startup-latch', 'aa-no-poll', 'no-look-hold',
+                    'prepaused-sound-leak', 'no-wait-accounting'):
         with tempfile.TemporaryDirectory(prefix='picture04-') as td:
             tmp = Path(td)
             selected = source
@@ -259,6 +273,10 @@ def main():
             elif variant == 'prepaused-sound-leak':
                 selected_hold = hold.replace(' && !native_paused_on_take', '')
                 assert selected_hold != hold, 'sound ownership mutant must change the guard'
+            elif variant == 'no-wait-accounting':
+                start = selected.index('    uint64_t woke = host_ticks();')
+                end = selected.index('\n}', start)
+                selected = selected[:start] + '    gil_acquire();' + selected[end:]
             (tmp / 'clock.c').write_text(selected)
             (tmp / 'hold.inc').write_text(selected_hold)
             (tmp / 'present.inc').write_text(selected_present)
@@ -275,7 +293,9 @@ def main():
                 assert result.returncode == 1 and 'CLOCK CHECK' in result.stderr, result.stderr[-4000:]
                 if variant == 'prepaused-sound-leak':
                     assert 'sms_sound=34 expected=32 calls=1' in result.stdout, result.stdout
-    print('PRIVATE PICTURE 04 PASS native clock/hold/cap and diagnostic poll; six mutants rejected')
+                if variant == 'no-wait-accounting':
+                    assert 'sleep=0 ns gil=0 ns' in result.stdout, result.stdout
+    print('PRIVATE PICTURE 04 PASS native clock/hold/cap, pacing accounting and diagnostic poll; seven mutants rejected')
     return 0
 
 

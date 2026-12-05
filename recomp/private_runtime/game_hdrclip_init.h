@@ -1,8 +1,10 @@
 #if defined(NFS_GAME) && NFS_GAME == NFS_GAME_PRIVATE
 #include "carbon_splitworld.h"
 #endif
+#include "rt_sun.h"
 /* Private native storage policy. Explicit On only; output composition is separate. */
 void render_float_scene_begin(void);
+static void carbon_hdr_composition_begin(void);
 static void float_scene_copy(uint32_t dst, MTLPixelFormat format);
 static void carbon_hdr_world_resolve(void);
 static void carbon_hdr_dispatch_begin(void);
@@ -105,6 +107,8 @@ void carbon_hdr_world(Cpu *c,void (*original)(Cpu *)) {
     render_float_scene_begin(); carbon_hdr_world_phase=1;
     carbon_hdr_world_body(c,original); carbon_hdr_world_phase=0;
 }
+extern int carbon_post_replay_enhanced;
+void carbon_post_enhanced_dispatch(Cpu *c, void (*original)(Cpu *));
 void carbon_hdr_dispatch(Cpu *c,void (*original)(Cpu *)) {
 #if defined(NFS_GAME) && NFS_GAME == NFS_GAME_PRIVATE
     if(carbon_splitworld_dispatch_done()){c->esp+=4;return;}
@@ -112,9 +116,14 @@ void carbon_hdr_dispatch(Cpu *c,void (*original)(Cpu *)) {
     carbon_hdr_world_phase=0;
     if(float_scene_on)carbon_hdr_world_resolve();
     if(hdrclip_on)carbon_hdr_dispatch_begin();
-    carbon_ao_apply();
+    if (!rt_sun_requested() ||
+        !rt_sun_carbon_post(carbon_hdr_rt(M32(0x00AB04F4u)),carbon_hdr_rt(M32(0x00AB04F8u)),M32(0x00B4AF90u)) ||
+        !rt_sun_applied())
+        carbon_ao_apply();
     carbon_lamplight_apply();
-    original(c);
+    carbon_hdr_composition_begin();
+    if (carbon_post_replay_enhanced) carbon_post_enhanced_dispatch(c, original);
+    else original(c);
     if(hdrclip_on)hdrclip_finish();
 }
 void carbon_hdr_texture(Cpu *c,void (*original)(Cpu *)) {

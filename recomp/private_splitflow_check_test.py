@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Acceptance parser: positive 8/8, missing P2 finish 4/8, captures 6/8.
+"""Acceptance parser: positive 11/11, omitted rejoin 2/11, missing P2 finish 7/11.
 
-Also reject results 5/8, handle growth 6/8 and absent solo 7/8; both finish
+Exercises recomp/private_splitflow_check.py against synthetic and native recordings.
+Also reject results 8/11, handle growth 9/11 and absent solo 10/11; both finish
 orders pass. These are deliberately broken recordings, not game-run claims.
 The actual 006449D0 finalizer writes +46=1 with +41=0; the old-byte reader
-fails at 3/8. Native owner/stride controls fail at 1/8 and 0/8.
+fails at 6/11. Native owner/stride controls fail at 4/11 and 3/11.
 """
 from pathlib import Path
 import importlib.util
@@ -89,11 +90,11 @@ def native_controls(tmp):
     fixture = fixture.replace('va_end(ap);', 'va_end(ap);if(strstr(line,"carbon splitflow:"))puts(line);')
     implementation = (ai.PRIVATE / 'carbon_autodrive.h').read_text()
     for name, text, source, accepted, passed in (
-        ('native-good', fixture, implementation, True, 8),
-        ('native-missing-p2-finish', fixture.replace('finish_racer(second);', '/* P2 finish omitted */'), implementation, False, 4),
-        ('native-original-finish-byte', fixture, implementation.replace('M8(info + 0x46)', 'M8(info + 0x41)'), False, 3),
-        ('native-wrong-owner', fixture, implementation.replace('M32(player + 0x18) : 2', 'i : 2'), False, 1),
-        ('native-wrong-stride', fixture, implementation.replace('0x384*r', '0x194*r'), False, 0),
+        ('native-good', fixture, implementation, True, 11),
+        ('native-missing-p2-finish', fixture.replace('finish_racer(second);', '/* P2 finish omitted */'), implementation, False, 7),
+        ('native-original-finish-byte', fixture, implementation.replace('M8(info + 0x46)', 'M8(info + 0x41)'), False, 6),
+        ('native-wrong-owner', fixture, implementation.replace('M32(player + 0x18) : 2', 'i : 2'), False, 4),
+        ('native-wrong-stride', fixture, implementation.replace('0x384*r', '0x194*r'), False, 3),
     ):
         (tmp / 'fixture.c').write_text(text)
         (tmp / 'carbon_autodrive.h').write_text(source)
@@ -106,15 +107,27 @@ def native_controls(tmp):
             assert 'NATIVE READY finished=1 unknown=0' in result.stdout
             assert 'NATIVE READY solo=1 finished=0' in result.stdout
         log = tmp / (name + '.log')
-        log.write_text(result.stdout)
+        log.write_text(join_recording() + result.stdout)
         output = []
         assert flow.check(log, output.append) is accepted, (name, output, result.stdout)
         assert sum(line.startswith('PASS ') for line in output) == passed, (name, output)
-        print(f'{name}: {passed}/8 accepted={int(accepted)}')
+        print(f'{name}: {passed}/11 accepted={int(accepted)}')
     return True
 
 
-def recording(winner=1):
+def join_recording(rejoin=True):
+    def menu(state, previous, package):
+        return ('fe-probe: flow=3 mask=FFFFFFFF loader busy=0 '
+                f'grand=505BDB00 vt=009F8428 state={state} start=0 prev={previous} '
+                f"screen='FeQuickRaceOptions.fng' pkg0='FeGarageMain.fng' pkg1='{package}'*\n")
+
+    prompt = menu(10, 9, 'FePressStart.fng')
+    join = menu(11, 10, 'FeCarSelect.fng')
+    return (prompt + join + menu(9, 11, 'FeQuickRaceWingman.fng') + prompt
+            + (join if rejoin else 'scripted pad2:128:30 down\n' + menu(8, 2, 'FeCarSelect.fng')))
+
+
+def recording(winner=1, rejoin=True):
     lines = []
 
     def snapshot(phase, done=(), velocity=20):
@@ -135,37 +148,49 @@ def recording(winner=1):
     snapshot('results', (1, 2))
     snapshot('menu')
     snapshot('solo')
-    return '\n'.join(lines) + '\n'
+    return join_recording(rejoin) + '\n'.join(lines) + '\n'
 
 
 def main():
     with tempfile.TemporaryDirectory(prefix='carbon-splitflow-') as td:
         p = Path(td) / 'events.log'
 
-        def run(name, text, expected, reached):
+        def run(name, text, expected, reached, missing_stage=None):
             p.write_text(text)
             output = []
             assert flow.check(p, output.append) is expected, (name, output)
             passes = sum(line.startswith('PASS ') for line in output)
             assert passes == reached, (name, output)
-            print(f'{name}: {passes}/8 accepted={int(expected)}')
+            if missing_stage:
+                assert output[-1] == f'FAIL {missing_stage} {passes}/11', (name, output)
+            print(f'{name}: {passes}/11 accepted={int(expected)}')
 
         good = recording()
-        run('good-p1-first', good, True, 8)
-        run('good-p2-first', recording(2), True, 8)
+        run('good-p1-first', good, True, 11)
+        run('good-p2-first', recording(2), True, 11)
+        run('omitted-rejoin', recording(rejoin=False), False, 2, 'p2-rejoin')
+        run('later-join-cannot-supply-rejoin', recording(rejoin=False) + good, False, 2, 'p2-rejoin')
+        run('omitted-cancel', good.replace('state=9 start=0 prev=11', 'state=9 start=0 prev=8'), False, 1, 'p2-cancel')
+        run('no-p2-menu-control', good.replace("pkg1='FeCarSelect.fng'*", "pkg1='FeCarSelect.fng'"),
+            False, 0, 'p2-join')
         missing = good.replace('player=2 sim=00007000 racer=00300720 finished=1',
                                'player=2 sim=00007000 racer=00300720 finished=0')
-        run('no-p2-finish', missing, False, 4)
+        run('no-p2-finish', missing, False, 7)
         dnf = '\n'.join(line.replace('lap=3', 'lap=1') if 'player=2' in line else line for line in good.splitlines())
-        run('p2-incomplete-laps', dnf, False, 4)
-        run('later-race-cannot-supply-finish', missing + good, False, 4)
-        run('no-results', good.replace('FePostRaceResults.fng', 'HUD_Player1.fng'), False, 5)
-        run('leaked-captures', good.replace('captures=0', 'captures=24'), False, 6)
-        run('leaked-handles', good.replace('views=0 captures=0 handles=12', 'views=0 captures=0 handles=13'), False, 6)
-        run('no-solo', good.rsplit('carbon splitflow: flow=6 state=3 mode=0', 1)[0], False, 7)
-        run('no-motion', good.replace('velocity=20', 'velocity=0'), False, 1)
-        run('nonfinite-motion', good.replace('velocity=20', 'velocity=inf'), False, 1)
+        run('p2-incomplete-laps', dnf, False, 7)
+        run('later-race-cannot-supply-finish', missing + good, False, 7)
+        run('no-results', good.replace('FePostRaceResults.fng', 'HUD_Player1.fng'), False, 8)
+        run('leaked-captures', good.replace('captures=0', 'captures=24'), False, 9)
+        run('leaked-handles', good.replace('views=0 captures=0 handles=12', 'views=0 captures=0 handles=13'), False, 9)
+        run('no-solo', good.rsplit('carbon splitflow: flow=6 state=3 mode=0', 1)[0], False, 10)
+        run('no-motion', good.replace('velocity=20', 'velocity=0'), False, 4)
+        run('nonfinite-motion', good.replace('velocity=20', 'velocity=inf'), False, 4)
         run('script-only', 'scripted pad2:1 down\nscripted RETURN down\n', False, 0)
+        plan = flow.settings()['settings']
+        assert 'BOOT_PAD=sim:xbox' in plan and 'BOOT_PAD2=sim:xbox' in plan
+        steps = plan[-1].removeprefix('BOOT_KEYS=seq:').split(',')
+        assert steps.index('pad2:128:30') < steps.index('pad2:2:30') < steps.index('pad2:1:30')
+        assert steps[steps.index('pad2:2:30'):steps.index('pad2:1:30')].count('pad2:128:30') == 1
         if not native_controls(Path(td)):
             return 3
     return 0

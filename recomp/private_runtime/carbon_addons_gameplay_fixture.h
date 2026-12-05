@@ -86,8 +86,70 @@ void f_00475C10(Cpu *c) {
 void f_004711B0(Cpu *c) { c->eax=(uint32_t)strlen((const char*)gptr(arg(c,0)));c->esp+=4; }
 void f_00471230(Cpu *c) { strncpy((char*)gptr(arg(c,0)),(const char*)gptr(arg(c,1)),arg(c,2));c->esp+=4; }
 void f_00475F90(Cpu *c) { f_00475F30(c);c->eax=(uint32_t)strtol((const char*)gptr(c->eax),NULL,0); }
+
+enum {
+ CAREER_STATE = 0x160000, PLAYER_CREW = 0x161000, RIVAL_CREW = 0x161100,
+ NEVILLE_NODE = 0x161200, PLAYER_PROPERTIES = 0x161300,
+ RACE_PARAMETERS = 0x162000, RACE_PARAMETER_DATA = 0x162100,
+ RACE_EVENT = 0x163000, RACE_NODE = 0x163200,
+ TUNER_SETTINGS = 0x164000, TUNER_CASH = 0x164004, TUNER_REPUTATION = 0x164008,
+ TN32_RACE_KEY = 0x4726795F, /* race_bin_tuner/3_3_2 */
+ TN32_TUNER_SETTINGS_KEY = 0xB4F3218D,
+ CAREER_RECORD = 0x642D8, DECODED_CAREER_RECORD = 0x150000,
+};
+
+/* Supply the decoded tn.3.2 attributes to the translated reward readers.
+ * The fixture vault has one event and one tuner settings record. */
+void f_00463A80(Cpu *c) {
+ CHECK(arg(c,1)==0);
+ switch(arg(c,0)) {
+ case 0x7B6499FD: /* RaceBin */
+  CHECK(c->ecx==RACE_EVENT+4);
+  c->eax=RACE_PARAMETER_DATA;
+  break;
+ case 0x132C93E0: /* Tuner settings reference */
+  CHECK(c->ecx==RACE_EVENT+4);
+  c->eax=TUNER_SETTINGS;
+  break;
+ case 0xD8BAA07B: /* First-capture cash */
+ case 0x477EC5AA: /* First-capture reputation */
+  CHECK(M32(c->ecx+4)==TN32_TUNER_SETTINGS_KEY);
+  c->eax=arg(c,0)==0xD8BAA07B ? TUNER_CASH : TUNER_REPUTATION;
+  break;
+ default: bad_jump(c,arg(c,0));
+ }
+ c->esp+=12;
+}
+void f_004AC040(Cpu *c) {
+ CHECK(arg(c,0)==TN32_TUNER_SETTINGS_KEY&&arg(c,1)==0);
+ M32(c->ecx+4)=arg(c,0);
+ c->eax=c->ecx;
+ c->esp+=12;
+}
+void f_00469870(Cpu *c) {
+ CHECK(M32(c->ecx+4)==TN32_TUNER_SETTINGS_KEY);
+ c->esp+=4;
+}
+void f_0060F860(Cpu *c) {
+ CHECK(M32(c->ecx+4)==TN32_TUNER_SETTINGS_KEY);
+ c->eax=0; /* Empty follow-on unlock list. */
+ c->esp+=4;
+}
+
+/* Stand-ins for the result flow's world map and roster refresh calls. */
+void f_00639EB0(Cpu *c) { c->esp+=4; }
+void f_006468A0(Cpu *c) { c->esp+=4; }
+void f_00648090(Cpu *c) { c->esp+=4; }
+void f_006403E0(Cpu *c) { c->esp+=4; }
+void f_006469F0(Cpu *c) { c->esp+=4; }
+
 void dispatch(Cpu *c,uint32_t fn) {
  switch(fn) {
+ case 0x4A02E0: f_004A02E0(c);return; /* career property vtable */
+ case 0x4D4550: f_004D4550(c);return;
+ case 0x4D9890: f_004D9890(c);return;
+ case 0x4D1A00: f_004D1A00(c);return;
+ case 0x617870: f_00617870(c);return; /* race event ownership */
  case 0x578830: f_00578830(c);return;
  case 0x5A0910: f_005A0910(c);return;
  case 0xFF000000: ++completions;c->esp+=4;return; /* FE movie completion */
@@ -124,8 +186,16 @@ static void setup(void) {
  M32(0x800D4)=0x8B000;M32(0x8B000)=0x40000;M32(0xA8AD08)=0;M32(0xA8AD68)=0;M32(0xA99BBC)=6;
 }
 static void movie(void) { Cpu c=cpu(0x10000);strcpy((char*)gptr(0x1001C),"story");f_00595210(&c);CHECK(c.esp==0x280004); }
-static void save_reload(unsigned expected) {
- Cpu c=cpu(0x642D8);M32(c.esp+4)=0x100000;M32(c.esp+8)=0x110000;f_0049D6D0(&c);
+static void check_balances(uint32_t record, const char *phase, unsigned cash, unsigned reputation) {
+ unsigned actual_cash=M32(record+0x58), actual_reputation=M32(record+0x5C);
+ if(actual_cash!=cash||actual_reputation!=reputation) {
+  fprintf(stderr,"ADDONS CHECK %s: cash/rep=%u/%u expected=%u/%u\n",
+          phase,actual_cash,actual_reputation,cash,reputation);
+  exit(1);
+ }
+}
+static void save_reload(uint32_t record, uint32_t decoded, unsigned cash, unsigned reputation) {
+ Cpu c=cpu(record);M32(c.esp+4)=0x100000;M32(c.esp+8)=0x110000;f_0049D6D0(&c);
  CHECK(c.esp==0x28000C);size_t size=c.eax-0x100000;CHECK(size>0&&size<65536);
  FILE *f=tmpfile();CHECK(f);CHECK(fwrite(gptr(0x100000),1,size,f)==size);rewind(f);
  memset(G+0x100000,0,size);CHECK(fread(gptr(0x100000),1,size,f)==size);fclose(f);M8(0x100000+size)=0;
@@ -138,10 +208,63 @@ static void save_reload(unsigned expected) {
   if(*p)*p++=0;
   CHECK(count<4096);uint32_t token=0x120000+12*count++;M32(token)=0;M32(token+4)=(uint32_t)(start-text);
  }
- memset(G+0x642D8,0,0x51C0);memset(G+0x140000,0,0x180);
+ memset(G+decoded,0,0x51C0);memset(G+0x140000,0,0x180);
  M32(0x140054)=0x100000;M32(0x140154)=count;M32(0x14015C)=0x120000;
- c=cpu(0x642D8);M32(c.esp+4)=0x140000;f_0049D390(&c);CHECK(c.esp==0x280008);
- CHECK(M32(0x64330)==expected);CHECK(M32(0x140160)==count);printf("native career codec reload cash=%u tokens=%u\n",expected,count);
+ c=cpu(decoded);M32(c.esp+4)=0x140000;f_0049D390(&c);CHECK(c.esp==0x280008);
+ check_balances(decoded,"native career codec reload",cash,reputation);
+ CHECK(M32(0x140160)==count);
+ printf("native career codec reload cash/rep=%u/%u tokens=%u\n",M32(decoded+0x58),M32(decoded+0x5C),count);
+}
+static void first_capture(int won) {
+ const char *result=won ? "tn.3.2 win" : "tn.3.2 loss";
+ unsigned cash=won ? 26100 : 20900, reputation=won ? 10 : 5;
+ uint32_t race=M32(0xA98284);
+ M32(0xA982B8)=CAREER_STATE;
+ M32(CAREER_STATE+0xDC)=PLAYER_CREW;
+ M32(CAREER_STATE+0xE0)=1; /* tuner */
+ M32(CAREER_STATE+0xE4)=4; /* race starts in rival ownership */
+ M32(CAREER_STATE+0xE8)=RACE_EVENT;
+ M32(CAREER_STATE+0xF4)=7; /* crew bonuses available */
+ M32(CAREER_STATE+0x20)=CAREER_STATE+0x1C; /* empty territory list */
+ M32(CAREER_STATE+0x3C)=CAREER_STATE+0x38;
+ M32(CAREER_STATE+0x74)=CAREER_STATE+0x70;
+ M32(CAREER_STATE+0xAC)=CAREER_STATE+0xA8;
+ M32(CAREER_STATE+0x58)=RACE_NODE;
+ M32(RACE_NODE+8)=CAREER_STATE+0x54;
+ M32(RACE_NODE+0x14)=RACE_EVENT;
+
+ M32(race+0x6A1C)=RACE_PARAMETERS;
+ M32(race+0xBCAC)=won ? PLAYER_CREW : RIVAL_CREW;
+ M32(RACE_PARAMETERS+4)=RACE_PARAMETER_DATA;
+ M32(RACE_PARAMETER_DATA)=TN32_RACE_KEY;
+ M8(RACE_PARAMETER_DATA+0x2B)=0; /* point-to-point sprint */
+ M32(RACE_EVENT)=0x9D8B7C; /* race event vtable from the executable */
+ M32(RACE_EVENT+0x14)=RIVAL_CREW;
+ M32(TUNER_SETTINGS)=TN32_TUNER_SETTINGS_KEY;
+ MF32(TUNER_CASH)=5000;
+ M32(TUNER_REPUTATION)=5;
+
+ /* Neville is the seeded crew member. */
+ M32(0xA98328)=0;
+ M32(0xA9832C)=0;
+ M32(0xA98338)=0xB00F935C; /* characters/neville */
+ M32(PLAYER_CREW+0x80)=NEVILLE_NODE;
+ M32(NEVILLE_NODE+0x10)=M32(0xA98338);
+ M32(NEVILLE_NODE+0x14)=1;
+
+ M32(0xA8AD50)=PLAYER_PROPERTIES; /* career property class (6000-6999) */
+ M32(PLAYER_PROPERTIES)=0x9C88B4;
+ M32(CAREER_RECORD+0x58)=20900;
+ M32(CAREER_RECORD+0x5C)=5;
+ check_balances(CAREER_RECORD,"tn.3.2 before result",20900,5);
+ Cpu c=cpu(CAREER_STATE);
+ f_0064B1F0(&c);
+ CHECK(c.esp==0x280004);
+ check_balances(CAREER_RECORD,result,cash,reputation);
+ CHECK(M32(RACE_EVENT+0x14)==M32(race+0xBCAC));
+ CHECK(!!(M8(RACE_EVENT+0x1C)&2)==won);
+ printf("%s RAM cash/rep=20900/5 -> %u/%u\n",result,M32(CAREER_RECORD+0x58),M32(CAREER_RECORD+0x5C));
+ save_reload(CAREER_RECORD,DECODED_CAREER_RECORD,cash,reputation);
 }
 static void heat(float value) { Cpu c=cpu(0x8A000);MF32(c.esp+4)=value;f_0040AB70(&c);CHECK(c.esp==0x280008); }
 static unsigned skill(void) {
@@ -222,11 +345,13 @@ int main(int argc,char **argv) {
  } else if(!strcmp(argv[2],"cash")) {
   M32(0x64330)=15000;unsigned deltas[]={20000,50000,100000,12345};const char *ids[]={"gameplay.cash_20000","gameplay.cash_50000","gameplay.cash_100000","gameplay.cash_amount"};
   unsigned total=15000;
-  for(unsigned i=0;i<4;i++){carbon_addons_gameplay_frame();Setting *s=settings_find(ids[i]);CHECK(s&&s->apply);if(i==3)strcpy(s->text,"12345");if(i==0)CHECK(carbon_addons_gameplay_script("cash_20000")==1);else s->apply(0);carbon_addons_gameplay_frame();total+=deltas[i];CHECK(M32(0x64330)==total);save_reload(total);carbon_addons_gameplay_frame();CHECK(M32(0x64330)==total);}
+  for(unsigned i=0;i<4;i++){carbon_addons_gameplay_frame();Setting *s=settings_find(ids[i]);CHECK(s&&s->apply);if(i==3)strcpy(s->text,"12345");if(i==0)CHECK(carbon_addons_gameplay_script("cash_20000")==1);else s->apply(0);carbon_addons_gameplay_frame();total+=deltas[i];CHECK(M32(0x64330)==total);save_reload(CAREER_RECORD,CAREER_RECORD,total,0);carbon_addons_gameplay_frame();CHECK(M32(0x64330)==total);}
   CHECK(M32(0x694F4)==182345);cadd_cash20(0);M32(0x8B000)=0xA0000;carbon_addons_gameplay_frame();CHECK(!M32(0xC4330));M32(0x8B000)=0x40000;
   M32(0x96A18)=0;unsigned before=M32(0x64330);cadd_cash20(0);carbon_addons_gameplay_frame();CHECK(M32(0x64330)==before);
   printf("cash deltas=20000/50000/100000/12345 final=%u repeats=0 wrong-profile=0 quick-race=0\n",total);
- } else if(!strcmp(argv[2],"cards_shown0")) { cards_remaining(6,0,6); }
+ } else if(!strcmp(argv[2],"first_capture_win")) { first_capture(1); }
+ else if(!strcmp(argv[2],"first_capture_loss")) { first_capture(0); }
+ else if(!strcmp(argv[2],"cards_shown0")) { cards_remaining(6,0,6); }
  else if(!strcmp(argv[2],"cards_shown3")) { cards_remaining(6,3,3); }
  else if(!strcmp(argv[2],"cards_shown_all")) {
   for(unsigned limit=1;limit<=6;limit++)for(unsigned picked=0;picked<=limit;picked++)cards_remaining(limit,picked,limit-picked);

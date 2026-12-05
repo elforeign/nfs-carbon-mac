@@ -12,6 +12,8 @@ kx, y unchanged; cursor inverse within 1 FE unit with consistent delta;
 Notch race: 3456x2234 fits the 16:9 HUD to 3456x1944 (y=145..2089).
 Original notch transform: 3971.56x2234, clipped horizontally, exit=1; fixed=0.
 Matrix, fixed-function and both cursor axes use the fit; Off/front end unchanged.
+Event-race hiding spot at frame 1800, 3456x2234: 46 quad rows reach past
+the canvas bottom without the scissor (exit 1), zero with it (exit 0).
 1440x1080 and 640x480 -> getter and cursor byte-identical to the originals.
 Aspect change 16:9 -> 4:3 -> 16:9 resends NORMAL_MODE / WIDESCREEN_MODE to both
 packages once each. Broken (each exit 1): fixed mask (no FF scale), row
@@ -25,6 +27,10 @@ Original retail and biased-retail mutants: error=0.147983313 (exit 1);
 unscaled pixels-per-unit: error=115.427002 (exit 1); fixing 4:3 changes m00
 from 1.9237833 to 1.44283748 (exit 1). Subview-wide and reflection-retail
 scope mutants also exit 1. The diagnostic-only production code failed.
+Split camera: at fixed FOV, both native views with 540-pixel-high rectangles
+give primary and biased horizontal ratios of 0.75 from 1440 to 1920 pixels
+wide, with zero vertical delta (exit 0). Dropping only the P2 rectangle leaves
+P1 at 0.75 but gives P2 horizontal ratios of 1.0 (exit 1, error 0.25).
 Fragments are SHA-256 pinned. Exit 3 without Carbon generated outputs.
 """
 from pathlib import Path
@@ -75,9 +81,11 @@ HARNESS = r'''
 #include "host.h"
 #include <stdlib.h>
 #include <math.h>
+#include <stdbool.h>
 uint8_t *G;
-/* This fixture exercises the shared FE path; split scopes have their own test. */
-int carbon_splithud_transform(float *t) { (void)t; return 0; }
+/* Split transform math is covered by the split HUD fixture. */
+static int split_active;
+int carbon_splithud_transform(float *t) { (void)t; return split_active; }
 void carbon_splithud_clip(Cpu *c) { (void)c; }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"WIDE CHECK %d: %s\n",__LINE__,#x); exit(1); } } while(0)
 static uint32_t mode_w = 640, mode_h = 480;
@@ -110,9 +118,23 @@ PACKING
     return nreg;
 }
 /* Selected fixed-function constants (render.m) with the front-end seam. */
-static struct { float transform[512][16]; uint32_t viewport[6]; } dev;
+static struct {
+    float transform[512][16];
+    uint32_t viewport[6], scissor[4], rt[1], backbuffer;
+} dev;
 static void ff_constants(int has_pos_t, float vsc[8][4]) {
 FIXED
+}
+typedef size_t NSUInteger;
+typedef struct { NSUInteger x, y, width, height; } MTLScissorRect;
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+static MTLScissorRect draw_scissor(uint32_t w, uint32_t h, const uint32_t *rs) {
+    int late_draw = 0, ssao_replay = 0, ssao_reference_record = 0;
+    NSUInteger late_w = 0, late_h = 0;
+    struct { NSUInteger width, height; } target = {w, h}, *rt0 = &target;
+SCISSOR
+    return sc;
 }
 /* Translated originals and their callees. */
 void f_00572B90(Cpu *c) { c->eax = 0x200000; c->esp += 8; }
@@ -207,6 +229,61 @@ static void wide(uint32_t w, uint32_t h, float ky) {
         CHECK((int32_t)M32(0x6018) == fe - previous);
     }
 }
+static void event_icon_clip(void) {
+    uint32_t rs[256] = {0};
+    dev.backbuffer = dev.rt[0] = 1;
+    carbon_fe_scope = 1;
+    dev.viewport[2] = 3456; dev.viewport[3] = 2234;
+    MTLScissorRect sc = draw_scissor(3456, 2234, rs);
+    /* Frame 1800 hiding-spot quad, before the Y scale of IDI_FE_FX. */
+    float half_h = 2234 / 2.0f, ky = carbon_fe_ky();
+    int first = (int)ceilf(half_h * (1.0f + 1.10208f * ky) - 0.5f);
+    int last = (int)ceilf(half_h * (1.0f + 1.17292f * ky) - 0.5f) - 1;
+    first = MAX(first, (int)sc.y);
+    last = MIN(last, (int)(sc.y + sc.height) - 1);
+    int rows_outside = MAX(0, last - MAX(first, 2089) + 1);
+    printf("EVENT ICON quad rows outside y=2089: %d\n", rows_outside);
+    CHECK(rows_outside == 0);
+    CHECK(sc.x == 0 && sc.y == 145 && sc.width == 3456 && sc.height == 1944);
+
+    rs[174] = 1;
+    const uint32_t rect[] = {11, 130, 3000, 2030};
+    memcpy(dev.scissor, rect, sizeof rect);
+    sc = draw_scissor(3456, 2234, rs);
+    CHECK(sc.x == 11 && sc.y == 145 && sc.width == 2989 && sc.height == 1885);
+    dev.scissor[3] = 130 + 1;
+    CHECK(draw_scissor(3456, 2234, rs).height == 0);
+    rs[174] = 0;
+    dev.rt[0] = 2;
+    CHECK(draw_scissor(3456, 2234, rs).height == 2234);
+    dev.rt[0] = 1;
+    dev.viewport[3] = 1117;
+    CHECK(draw_scissor(3456, 2234, rs).height == 2234);
+    dev.viewport[3] = 2234;
+    split_active = 1;
+    CHECK(draw_scissor(3456, 2234, rs).height == 2234);
+    split_active = 0;
+    carbon_fe_scope = 0;
+    CHECK(draw_scissor(3456, 2234, rs).height == 2234);
+    carbon_fe_scope = 1;
+    notch = 0;
+    CHECK(draw_scissor(3456, 2234, rs).height == 2234);
+    notch = 1;
+    M32(0x00A99BBCu) = 3;
+    CHECK(draw_scissor(3456, 2234, rs).height == 2234);
+    M32(0x00A99BBCu) = 6;
+    output(3840, 2160);
+    dev.viewport[2] = 3840; dev.viewport[3] = 2160;
+    const MTLScissorRect full4k = {0, 0, 3840, 2160};
+    sc = draw_scissor(3840, 2160, rs);
+    CHECK(!memcmp(&sc, &full4k, sizeof sc));
+    rs[174] = 1;
+    memcpy(dev.scissor, rect, sizeof rect);
+    const MTLScissorRect clipped4k = {11, 130, 2989, 1900};
+    sc = draw_scissor(3840, 2160, rs);
+    CHECK(!memcmp(&sc, &clipped4k, sizeof sc));
+    carbon_fe_scope = 0;
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2); G = calloc(1, 0xC00000); CHECK(G);
     FILE *image = fopen(argv[1], "rb"); CHECK(image && fread(G, 1, 0xC00000, image) == 0xC00000); fclose(image);
@@ -240,6 +317,7 @@ int main(int argc, char **argv) {
     printf("NOTCH HUD width=%.2f height=%.2f top=%.2f\n",3456 * carbon_fe_kx() / .75f,
            2234 * carbon_fe_ky(),2234 * (1-carbon_fe_ky()) / 2);
     wide(3456, 2234, 1944.0f / 2234);
+    event_icon_clip();
     output(1440,1080);CHECK(carbon_fe_kx()==1 && carbon_fe_ky()==1);
     notch=0;
     puts("WIDE PASS 13BE=1@16:9 kx=0.75 FE-columns=1 FF=2 cursor=33x2 4:3-identical=2 resend=2+2");
@@ -315,6 +393,35 @@ static void near(float a, float b) {
     if (error >= 1e-5f) fprintf(stderr,"camera actual=%.9g expected=%.9g error=%.9g\n",a,b,error);
     CHECK(error < 1e-5f);
 }
+static unsigned split_width;
+static Result split_build(uint32_t view, unsigned type, unsigned width) {
+    split_width = width;
+    return build(1, view, type, width, 1080, width, 540, 15000);
+}
+static void split_camera(void) {
+    control_word = 0x027F;
+    const uint32_t views[] = {0x00B4AF90u, 0x00B4B010u};
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t view = views[i];
+        Result narrow = split_build(view, i + 1, 1440);
+        Result wide = split_build(view, i + 1, 1920);
+        split_width = 0;
+        float primary_ratio = wide.primary[0] / narrow.primary[0];
+        float biased_ratio = wide.biased[0] / narrow.biased[0];
+        printf("SPLIT CAMERA view=%08x primary-ratio=%.9g biased-ratio=%.9g vertical-delta=%.9g,%.9g\n",
+               view, primary_ratio, biased_ratio, wide.primary[5] - narrow.primary[5],
+               wide.biased[5] - narrow.biased[5]);
+        near(primary_ratio, 0.75f);
+        near(biased_ratio, 0.75f);
+        near(wide.primary[5], narrow.primary[5]);
+        near(wide.biased[5], narrow.biased[5]);
+        Result full = build(1, view, i + 1, 1440, 1080, 1440, 1080, 15000);
+        near(narrow.primary[0], full.primary[0] * 0.5f);
+        near(narrow.biased[0], full.biased[0] * 0.5f);
+        near(narrow.primary[5], full.primary[5]);
+        near(narrow.biased[5], full.biased[5]);
+    }
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2); G = calloc(1, 0xC00000); CHECK(G);
     FILE *image = fopen(argv[1], "rb"); CHECK(image && fread(G, 1, 0xC00000, image) == 0xC00000); fclose(image);
@@ -353,6 +460,7 @@ int main(int argc, char **argv) {
         CHECK(!memcmp(&sub,&subfix,sizeof sub));
     }
     }
+    split_camera();
     Cpu c={0}; c.esp=0x10000; M32(c.esp)=0x0071B99Du;
     uint8_t before[0x280]; memcpy(before,G+0x300000,sizeof before);
     widescreen_projection(&c,0x300040); CHECK(!memcmp(before,G+0x300000,sizeof before));
@@ -360,6 +468,17 @@ int main(int argc, char **argv) {
     widescreen_projection(&c,0x300040); CHECK(!memcmp(before,G+0x300000,sizeof before));
     printf("CAMERA PASS cases=%u types=28 fovs=3 precisions=3 aspects=4:3,16:9,21:9 error=%.9g reflection=252 subview=252 frustum=1 scope=2\n",cases,worst);
     free(G); return 0;
+}
+
+int carbon_splitworld_rect(uint32_t view, uint32_t rect[4]) {
+    if (!split_width || (view != 0x00B4AF90u && view != 0x00B4B010u)) return 0;
+    if (rect) {
+        rect[0] = 0;
+        rect[1] = view == 0x00B4B010u ? 540 : 0;
+        rect[2] = split_width;
+        rect[3] = 540;
+    }
+    return 1;
 }
 '''
 
@@ -372,8 +491,8 @@ def camera_fixture(tmp):
                            ('0044B400','0046DC30','0046DCF0','0070F2A0','0070F2F0','0087EAC0','0086B296'))
     harness = CAMERA_HARNESS.replace('ORIGINALS', prototypes + '\n' + bodies)
     source = (PRIVATE / 'game_camera_wide.h').read_text()
-    for variant in ('good', 'retail', 'biased-retail', 'ppu-retail', 'fix-43', 'subview-wide', 'reflection-retail'):
-        changed = source
+    for variant in ('good', 'retail', 'biased-retail', 'ppu-retail', 'fix-43', 'subview-wide', 'reflection-retail', 'no-p2-rect'):
+        changed, fixture = source, harness
         if variant == 'retail':
             changed = changed.replace('    carbon_camera_correct(c, view, proj);', '')
         elif variant == 'biased-retail':
@@ -383,18 +502,27 @@ def camera_fixture(tmp):
         elif variant == 'fix-43':
             changed = changed.replace('if (kx >= 1.0f) return;', 'if (kx > 1.0f) return;\n    if (kx == 1.0f) kx = 0.75f;')
         elif variant == 'subview-wide':
-            changed = changed.replace('    if (view != 0x00B4B110u && (M32(vp + 0x14) != w || M32(vp + 0x18) != h)) return;\n', '')
+            changed = changed.replace('    if (view != 0x00B4B110u && (M32(vp + 0x14) != w || M32(vp + 0x18) != h)) return;\n',
+                                      '    (void)vp;\n')
         elif variant == 'reflection-retail':
             changed = changed.replace('view != 0x00B4B110u && ', '')
-        assert variant == 'good' or changed != source, variant
+        elif variant == 'no-p2-rect':
+            start = 'int carbon_splitworld_rect(uint32_t view, uint32_t rect[4]) {\n'
+            fixture = fixture.replace(start, start + '    if (view == 0x00B4B010u) return 0;\n')
+        assert variant == 'good' or changed != source or fixture != harness, variant
         (tmp / 'game_camera_wide.h').write_text(changed)
-        (tmp / 'camera.c').write_text(harness)
-        result = subprocess.run(['clang', '-O1', '-fsanitize=address,undefined', '-I', str(tmp), '-I', str(ROOT/'runtime'),
-                                 '-I', str(HERE), str(tmp/'camera.c'), '-o', str(tmp/'camera')], capture_output=True,text=True)
+        (tmp / 'camera.c').write_text(fixture)
+        result = subprocess.run(['clang', '-O1', '-DNFS_GAME=2', '-include', str(ROOT/'runtime/game_select.h'),
+                                 '-fsanitize=address,undefined', '-I', str(tmp), '-I', str(ROOT/'runtime'),
+                                 '-I', str(PRIVATE), '-I', str(HERE), str(tmp/'camera.c'), '-o', str(tmp/'camera')],
+                                capture_output=True, text=True)
         assert result.returncode == 0, result.stderr[-3500:]
         result = subprocess.run([str(tmp/'camera'),str(tmp/'guest.bin')],capture_output=True,text=True)
         assert result.returncode == (0 if variant == 'good' else 1), (variant,result.returncode,result.stdout,result.stderr[-2000:])
-        print('camera-' + variant, 'exit=' + str(result.returncode), (result.stdout+result.stderr).strip()[:300])
+        if variant == 'no-p2-rect':
+            assert 'SPLIT CAMERA view=00b4b010 ' in result.stdout, result.stdout
+            assert 'expected=0.75 ' in result.stderr, result.stderr
+        print('camera-' + variant, 'exit=' + str(result.returncode), (result.stdout+result.stderr).strip())
 
 
 def main():
@@ -406,6 +534,9 @@ def main():
                       '            uint32_t cnt = q->rows * q->cols;')
     render = selected_source(ROOT / 'runtime/render.m')
     fixed = between(render, '    float *W = dev.transform[256]', '    for (int k = 0; k < 4; ++k) vsc[4][k] = 1.0f;')
+    scissor = between(render, '    NSUInteger scw = late_draw', '    if (!(eb.have & EB_SCISSOR)')
+    scissor = scissor.replace('rt0.width', 'rt0->width').replace('rt0.height', 'rt0->height')
+    scissor = scissor.replace(') return;', ') return (MTLScissorRect){0};')
     assert 'carbon_fe_scope' in packing and 'carbon_fe_scope' in fixed
     sys.path.insert(0, str(HERE))
     import recomp
@@ -419,9 +550,9 @@ def main():
         (tmp / 'guest.bin').write_bytes(blob)
         wide = (PRIVATE / 'game_widescreen.h').read_text()
         clip = (PRIVATE / 'game_frontend_clip.h').read_text()
-        for variant in ('good', 'fixed-mask', 'row-packing', 'no-resend', 'notch-old'):
+        for variant in ('good', 'fixed-mask', 'row-packing', 'no-resend', 'notch-old', 'notch-no-scissor'):
             harness, source = HARNESS, wide
-            pack, ff = packing, fixed
+            pack, ff, sc = packing, fixed, scissor
             if variant == 'fixed-mask':
                 assert clip in ff
                 ff = ff.replace(clip, '')
@@ -434,8 +565,11 @@ def main():
             elif variant == 'notch-old':
                 source = re.sub(r'float carbon_fe_kx\(void\) \{.*?\n}', OLD_NOTCH_GETTER, source, count=1, flags=re.S)
                 source = re.sub(r'float carbon_fe_ky\(void\) \{.*?\n}', 'float carbon_fe_ky(void) { return 1; }', source, count=1, flags=re.S)
+            elif variant == 'notch-no-scissor':
+                sc = sc[:sc.index('    /* The matrix fits the 16:9 HUD')]
             (tmp / 'game_widescreen.h').write_text(source)
             text = harness.replace('PACKING', pack).replace('FIXED', ff).replace('ORIGINALS', bodies)
+            text = text.replace('SCISSOR', sc)
             (tmp / 'fixture.c').write_text(text)
             command = ['clang', '-O1', '-fsanitize=address,undefined', '-I', str(tmp), '-I', str(ROOT / 'runtime'),
                        '-I', str(HERE), str(tmp / 'fixture.c'), '-o', str(tmp / 'fixture')]

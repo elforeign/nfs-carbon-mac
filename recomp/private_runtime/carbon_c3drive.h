@@ -89,7 +89,7 @@ static unsigned carbon_c3drive_node(unsigned i, int direction) {
 /* Dense centre line (4 m steps) along each native segment's cubic, and a speed
  * limit from its curvature: 8 m/s2 sideways, 5 m/s2 braking for what is ahead. */
 static void carbon_c3drive_build(uint32_t nodes, uint32_t segments, int direction) {
-    unsigned n = 0;
+    unsigned n = 0, palmont_cut = 0;
     for (unsigned i=0;i<carbon_c3drive_segments(direction);++i) {
         unsigned a=carbon_c3drive_node(i,direction), b=carbon_c3drive_node(i+1,direction);
         double pa[3],pb[3],c1[3],c2[3];
@@ -118,6 +118,7 @@ static void carbon_c3drive_build(uint32_t nodes, uint32_t segments, int directio
              * 2.1 m at that speed and wove up to 9.8 m off it at 36 m/s. */
             carbon_c3drive_vmax[n]=25.f;
         }
+        if (direction==-2 && b==1014) palmont_cut=n-1;
     }
     carbon_c3drive_arc[0]=0;
     for (unsigned i=1;i<n;++i)
@@ -129,6 +130,14 @@ static void carbon_c3drive_build(uint32_t nodes, uint32_t segments, int directio
         double turn=remainder(atan2(r[0]-q[0],r[2]-q[2])-atan2(q[0]-p[0],q[2]-p[2]),2*M_PI);
         double curvature=fabs(turn)/fmax(1.,(carbon_c3drive_arc[i+3]-carbon_c3drive_arc[i-3])/2);
         if (curvature>1e-6) carbon_c3drive_vmax[i]=(float)fmin(carbon_c3drive_vmax[i],sqrt(8./curvature));
+    }
+    /* At the reverse Palmont turn, keep the low-speed body-heading steering
+     * active until the car has straightened on the native road. Curvature
+     * alone requests cruise speed immediately after the tightest point. */
+    if (palmont_cut) for (unsigned i=0;i<n;++i) {
+        float from_cut=carbon_c3drive_arc[i]-carbon_c3drive_arc[palmont_cut];
+        if (from_cut>=-8.f && from_cut<=30.f)
+            carbon_c3drive_vmax[i]=fminf(carbon_c3drive_vmax[i],6.f);
     }
     for (unsigned i=n-1;i-->0;)
         carbon_c3drive_vmax[i]=(float)fmin(carbon_c3drive_vmax[i],sqrt(

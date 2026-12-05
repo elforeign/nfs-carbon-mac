@@ -13,6 +13,8 @@ to the native call. Default case: the switch reads On when unset, "on" or
 "1", Off for "0" and "off": 5 cases, 0 failures; the old Off default (On only
 for on/1) fails 1 (unset). The native builder is modelled from pinned translated
 fragments (kind 0 spherical tail, kind 2/3 zeroing, 16-bit angle units).
+Queued car rotation preserves a saved probe fill of -0.2500 in the rotated
+linear row. Rotating only the native coefficients leaves zero lookup matches.
 Missing private inputs: exit 3. No game is launched.
 """
 from pathlib import Path
@@ -48,6 +50,7 @@ uint8_t *G;
 int diag_on;
 static float night=1;
 static unsigned checks, failures, calls;
+static int bounce_on;
 static uint32_t seen_rig, seen_context;
 #define CHECK(x) do {++checks; if(!(x)){++failures;fprintf(stderr,"CARS CHECK %d: %s\n",__LINE__,#x);}}while(0)
 float carbon_daynight_night(void) { return M32(0x00A99BBCu)==6 ? night : 1; }
@@ -58,6 +61,7 @@ int carbon_daynight_d65_rig(float *sun, float *ambient) {
     return 1;
 }
 void diag_event(const char *f, ...) { (void)f; }
+int rt_bounce_enabled(void) { return bounce_on; }
 #include "cars.inc"
 #define TOD 0x00200000u
 #define RIG 0x00A6CC20u
@@ -127,8 +131,42 @@ static void unchanged(const char *what) {
     if(memcmp(G+0x30000,reference,0x1d0)){++failures;fprintf(stderr,"CARS %s differs from native\n",what);}
     ++checks;
 }
+static void rotate_linear_row(Cpu *c) {
+    uint32_t matrix=M32(c->esp+4);
+    CHECK(matrix==0x52000);
+    for(unsigned k=0;k<4;++k) MF32(c->ecx+16*7+4*k)*=MF32(matrix);
+    M32(c->esp+4)=0; // 00738A50 reuses the argument slot.
+    c->esp+=8;
+}
+static void rotated_fill(void) {
+    const uint32_t coefficients=0x51000;
+    float full[10][4]={0}, fill[10][4]={0}, matched[10][4];
+    full[7][0]=.5f;fill[7][0]=.25f;
+    memcpy(G+coefficients,full,sizeof full);
+    carbon_bounce_save(coefficients,fill);
+    MF32(0x52000)=-1;
+    Cpu input={.esp=0x10000,.ecx=coefficients};
+    M32(input.esp)=0x00746817;
+    M32(input.esp+4)=0x52000;
+    Cpu control=input;
+    rotate_linear_row(&control);
+    const float (*rows)[4]=(const float (*)[4])(G+coefficients);
+    int old_match=carbon_bounce_fill(rows,matched);
+    CHECK(!old_match);
+
+    memcpy(G+coefficients,full,sizeof full);
+    M32(input.esp+4)=0x52000;
+    bounce_on=1;
+    carbon_bounce_rotate(&input,rotate_linear_row);
+    bounce_on=0;
+    int match=carbon_bounce_fill(rows,matched);
+    CHECK(input.esp==0x10008 && rows[7][0]==-.5f);
+    CHECK(match && matched[7][0]==-.25f);
+    printf("CARS rotated fill matches=%d old=%d fill=%.4f\n",match,old_match,match?matched[7][0]:0.f);
+}
 int main(int argc, char **argv) {
     G=calloc(1,0xC00000);if(!G)return 2;
+    rotated_fill();
     memcpy(G+RIG,RIG_BYTES,0xa0);memcpy(native_rig,RIG_BYTES,0xa0);
     M32(0x00A99BBCu)=6;M32(0x00B77F34u)=TOD;memcpy(G+TOD+0x160,SUN,12);
     if (lighting_mode_d65()) {

@@ -29,6 +29,7 @@ static void (*carbon_dn_mix)(DaynightRecord *, const DaynightRecord *, float);
 static void (*carbon_dn_night_record)(DaynightRecord *);
 static void (*carbon_dn_step)(DaynightClock *, const DaynightClockInput *,
                               DaynightMode, double, double, double, DaynightClockOutput *);
+static void (*carbon_dn_menu_policy)(DaynightMode *, double *);
 extern int diag_on;
 extern void diag_event(const char *, ...);
 extern uint64_t diag_current_frame(void);
@@ -65,6 +66,7 @@ static int carbon_dn_on(void) {
     carbon_dn_night_record = (void (*)(DaynightRecord *))dlsym(RTLD_DEFAULT,"daynight_night_record");
     carbon_dn_step = (void (*)(DaynightClock *,const DaynightClockInput *,DaynightMode,
                               double,double,double,DaynightClockOutput *))dlsym(RTLD_DEFAULT,"daynight_clock_step");
+    carbon_dn_menu_policy = (void (*)(DaynightMode *, double *))dlsym(RTLD_DEFAULT,"lighting_mode_clock");
     if (!carbon_dn_wrap || !carbon_dn_sample || !carbon_dn_mix || !carbon_dn_night_record || !carbon_dn_step) {
         fprintf(stderr,"NFS_DAYNIGHT: shared daylight math is not linked for this image\n");
         exit(2);
@@ -113,6 +115,13 @@ static int carbon_dn_trees_on(void) {
 
 #include "carbon_daynight_grade.h"
 
+/* The moon follows the clock unless explicitly turned off (Neutral D65 always moves it). */
+static int carbon_dn_moon_on(void) {
+    const char *setting = getenv("NFS_CARBON_MOON_ORBIT");
+    return lighting_mode_d65() || !setting ||
+        (strcmp(setting,"0") && strcasecmp(setting,"off"));
+}
+
 /* Submission is synchronous for this image. The caller temporarily substitutes
  * these tokens only while compiling; cache identities and Off tokens survive. */
 uint32_t *carbon_daynight_shader(const uint32_t *tokens, uint32_t count, uint32_t *patched_count) {
@@ -132,7 +141,7 @@ uint32_t *carbon_daynight_shader(const uint32_t *tokens, uint32_t count, uint32_
     if (variant) { *patched_count=variant_count; return variant; }
     if (!carbon_dn_on()) return NULL;
     uint32_t *sky = carbon_dn_sky_variant(tokens,count,patched_count);
-    return sky && lighting_mode_d65() ? carbon_dn_moon_variant(sky,patched_count) : sky;
+    return sky && carbon_dn_moon_on() ? carbon_dn_moon_variant(sky,patched_count) : sky;
 }
 
 /* Day weight of the converted-material paths. Zero with the clock absent,
@@ -142,6 +151,101 @@ static float carbon_compat_day(void) {
     if (!carbon_dn_on() || M32(0x00A99BBCu) != 6 ||
         !carbon_dn_clock.ready || !carbon_dn_clock.blended) return 0;
     return fminf(1,fmaxf(0,1-carbon_dn_clock.sample.night));
+}
+
+/* The Palmont copies borrow adjacent native pavement. The Rockport end
+ * copy only mirrors the headlight receiver. Both remain source materials. */
+static int carbon_dn_link_pavement(Cpu *c, uint32_t mesh, uint32_t device, uint32_t vt,
+                                    float params[10][4], float beam[2][4]) {
+    const char *setting = getenv("NFS_DAYNIGHT");
+    if (setting && (!strcmp(setting,"0") || !strcasecmp(setting,"off"))) return 0;
+    const char *overlay = getenv("NFS_CARBON_TRACK_OVERLAY");
+    if (!carbon_dn_on() || !carbon_dn_clock.ready || !carbon_dn_clock.blended ||
+        M32(0x00A99BBCu) != 6 || M32(0x00B77E84u) != 12349 || !overlay || !*overlay) return 0;
+    Cpu work = *c; work.esp -= 128;
+    uint32_t get[] = {device,244,work.esp,3};
+    call_guest(&work,M32(vt+95*4),4,get);
+    if ((int32_t)work.eax < 0) return 0;
+    float columns[3][4], center[3] = {0}, world[3];
+    memcpy(columns,G+work.esp,sizeof columns);
+    /* The serialized final coast copy has this world translation. This
+     * excludes the converted Rockport pavement beside the oblique cut. */
+    const float night=carbon_dn_clock.sample.night;
+    if (night>0 && columns[0][3]==2489.125f && columns[1][3]==-1913.25f &&
+        columns[2][3]==25.75f) {
+        const float rockport[2][4]={{1.28832821f,-.62461606f,0,-4382.54342f},
+                                    {.940688134f,.339272508f,-.2f,1.6f}};
+        memcpy(beam,rockport,sizeof rockport);
+        params[3][3]=night;
+        return 0;
+    }
+    for (unsigned k=0;k<3;++k)
+        center[k] = .5f*(carbon_dn_float(mesh+4*k)+carbon_dn_float(mesh+12+4*k));
+    for (unsigned k=0;k<3;++k) {
+        world[k] = columns[k][3];
+        for (unsigned j=0;j<3;++j) world[k] += center[j]*columns[k][j];
+    }
+    float x=world[0]-3167.139648f, y=world[1]+1668.689331f;
+    float station=-.940688134f*x-.339272508f*y;
+    float lateral=-.339272508f*x+.940688134f*y;
+    if (!isfinite(station) || !isfinite(lateral) || station<0 || station>72 || fabsf(lateral)>24) return 0;
+    /* GetTextureInfo(hash, no fallback, loaded only), then the native platform
+     * device texture. Resolve each draw: streamed texture ownership can change. */
+    const uint32_t hashes[] = {0x44709798u,0x447097A2u};
+    uint32_t textures[2];
+    for (unsigned k=0;k<2;++k) {
+        uint32_t args[] = {hashes[k],0,0};
+        work=*c; work.esp-=128;
+        uint32_t info=call_guest(&work,0x0055CFD0u,3,args);
+        uint32_t platform=info?M32(info):0;
+        textures[k]=platform?M32(platform+0x10):0;
+        if (!textures[k]) return 0;
+    }
+    /* Native road UV planes decoded at the cut. Render XYZ is (physics Z,
+     * -physics X, physics Y). Bake is 2*RGB^1.3, interpolated across the road;
+     * its fit error on the driving strip is < .007 before texture modulation. */
+    const float uv[2][4] = {{-.238289869f,-.0758737883f,0,627.087607f},
+                             {-.00792183805f,.0241367245f,0,63.6162905f}};
+    memcpy(params[5],uv,sizeof uv);
+    params[7][0]=.940688134f/40;
+    params[7][1]=.339272508f/40;
+    params[7][3]=(52-.940688134f*3167.139648f+.339272508f*1668.689331f)/40;
+    const float intercept[] = {-.495846168f,-1.00837095f,-1.42282442f};
+    const float slope[] = {-.429221617f,-.772634768f,-1.05848273f};
+    memcpy(params[3],intercept,sizeof intercept);
+    memcpy(params[8],slope,sizeof slope);
+    /* The adjacent half-road changes to a nearly flat bake at the centre.
+     * Do not extrapolate the approach's falling slope across that half. */
+    params[8][3]=-1.75475f;
+    params[3][3]=night;
+    params[4][3]=1.3f;
+    if (night>0) {
+        /* c18 is the oblique cut in render XY. c19 carries the road
+         * axis and the 3–8 m taper used at both mouths. */
+        const float dx=-.940688134f, dy=-.339272508f;
+        const float x=dx+.0378f*dy, y=dy-.0378f*dx;
+        const float palmont[2][4]={{x,y,0,-8.13f-x*3167.139648f+y*1668.689331f},
+                                   {dx,dy,-.2f,1.6f}};
+        memcpy(beam,palmont,sizeof palmont);
+    }
+    if (lighting_mode_d65()) {
+        const float luma[] = {.2126f,.7152f,.0722f};
+        float a=0,b=0;
+        for (unsigned k=0;k<3;++k) { a+=intercept[k]*luma[k]; b+=slope[k]*luma[k]; }
+        for (unsigned k=0;k<3;++k) { params[3][k]=a; params[8][k]=b; params[9][k]=luma[k]; }
+        params[9][3]=1;
+    }
+    for (unsigned k=0;k<2;++k) {
+        work=*c; work.esp-=128;
+        uint32_t bind[]={device,7+k,textures[k]};
+        call_guest(&work,M32(vt+65*4),3,bind);
+        const uint32_t states[][2]={{1,1},{2,1},{5,2},{6,3},{7,2},{10,16}};
+        for (unsigned j=0;j<sizeof states/sizeof *states;++j) {
+            uint32_t args[]={device,7+k,states[j][0],states[j][1]};
+            call_guest(&work,M32(vt+69*4),4,args);
+        }
+    }
+    return 1;
 }
 
 /* Native effect 1: source texture handles are already resolved in draw+0C
@@ -154,6 +258,10 @@ static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) {
     float day=CARBON_WORLDREFLECT && M32(mesh+0x30)==0x00010001u ? carbon_compat_day() : 0;
     uint32_t device=M32(0x00AB0ABCu), vt=device?M32(device):0;
     if (vt) {
+        float params[10][4]={{0,0,0,4},{0},{0},{0},{2,-1,11,0},{0},{0},{0},{0},{0}};
+        float beam[2][4]={{0}};
+        int pavement=M32(mesh+0x30)==0x00010001u && carbon_dn_link_pavement(c,mesh,device,vt,params,beam);
+        int mirror=params[3][3]>0;
         /* SetWorld retained c244..246 even when the effect omitted cmWorldMat.
          * Classification belongs to this material, independent of placement,
          * clock and day weight. Reset on native reflective draws too. */
@@ -162,15 +270,15 @@ static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) {
         memcpy(G+road_upload.esp,road,sizeof road);
         uint32_t road_args[]={device,247,road_upload.esp,1};
         call_guest(&road_upload,M32(vt+94*4),4,road_args);
-        /* c31.y blends the source transport over the native result. */
-        float selector[4]={0,day,0,0};
-        Cpu upload=*c; upload.esp-=128;
+        /* c31.y blends source transport, z selects the beam-only path
+         * and w selects the Palmont pavement. */
+        float selector[4]={0,day,mirror&&!pavement?1.f:0.f,pavement?1.f:0.f};
+        Cpu upload=*c; upload.esp-=192;
         memcpy(G+upload.esp,selector,16);
         uint32_t select[]={device,31,upload.esp,1};
         call_guest(&upload,M32(vt+109*4),4,select);
-        if (day>0) {
+        if (day>0 || pavement || mirror) {
             uint32_t tod=M32(0x00B77F34u);
-            float params[5][4]={{0,0,0,4},{0},{0},{0},{2,-1,11,0}};
             const DaynightRecord *record = &carbon_dn_clock.record;
             for (int k=0; k<3; ++k) {
                 params[0][k] = record->ambient[k] * record->ambient[3];
@@ -182,8 +290,14 @@ static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) {
             uint32_t active=M32(0x00AB08F4u);
             uint32_t view=active?M32(0x00B4AF7Cu+M32(active+4)*0x80u):0;
             params[2][3]=view?fminf(1,fmaxf(0,carbon_dn_float(view+0x28c))):0;
-            memcpy(G+upload.esp,params,sizeof params);
-            uint32_t pa[]={device,21,upload.esp,5};
+            if (mirror) {
+                memcpy(G+upload.esp,beam,sizeof beam);
+                uint32_t beam_args[]={device,18,upload.esp,2};
+                call_guest(&upload,M32(vt+109*4),4,beam_args);
+            }
+            unsigned count=pavement?10:5;
+            memcpy(G+upload.esp,params,count*sizeof params[0]);
+            uint32_t pa[]={device,21,upload.esp,count};
             call_guest(&upload,M32(vt+109*4),4,pa);
             float light[4]={0,0,1,0};
             if(tod) memcpy(light,G+tod+0x160,12);
@@ -278,17 +392,9 @@ void carbon_facade_draw(Cpu *c, void (*original)(Cpu *)) {
     original(c);
 }
 
-void carbon_daynight_advance(Cpu *c, void (*original)(Cpu *)) {
-    if (!carbon_dn_on()) { original(c); return; }
-    uint32_t tod = c->ecx;
+static void carbon_dn_drive(uint32_t tod, int refresh) {
     DaynightClockInput input = {0};
     DaynightClockOutput output = {0};
-    if (!tod || M32(0x00A99BBCu) != 6) {
-        carbon_dn_step(&carbon_dn_policy,&input,DAYNIGHT_GAME,12,DAYNIGHT_SECONDS_PER_HOUR,NAN,&output);
-        carbon_dn_clock.ready = carbon_dn_clock.blended = 0;
-        original(c);
-        return;
-    }
     if (carbon_dn_clock.object != tod)
         carbon_dn_clock.blended = 0;
     carbon_dn_clock.object = tod;
@@ -297,28 +403,28 @@ void carbon_daynight_advance(Cpu *c, void (*original)(Cpu *)) {
      * 0075CE00 reads simulation +24 (4 is paused). */
     uint32_t race = M32(0x00A98284u), sim = M32(0x00B4CFE0u);
     input.active = 1;
-    input.dt = carbon_dn_float(0x00A99A5Cu);
+    input.dt = refresh ? 0 : carbon_dn_float(0x00A99A5Cu);
     input.phase = carbon_dn_float(tod+8);
     input.azimuth = carbon_dn_float(tod+0xc);
     input.tilt = carbon_dn_float(tod+0x10);
     input.race = race && M32(race+0x6a14) != 0;
     input.career = race && M32(race+0x6a18) == 3 ? 2 : 0;
     input.race_id = input.race ? M32(race+0x6a1c) : 0;
-    input.paused = sim && M32(sim+0x24) == 4;
+    input.paused = refresh || (sim && M32(sim+0x24) == 4);
     input.override = carbon_dn_fixed;
     input.override_hour = carbon_dn_fixed_hour;
-    /* Hidden saved clock preferences are not registered for this image. */
     const char *mode_text = getenv("NFS_DAYNIGHT_MODE");
     DaynightMode mode = mode_text && !strcasecmp(mode_text,"cycle") ? DAYNIGHT_CYCLE :
                         mode_text && !strcasecmp(mode_text,"fixed") ? DAYNIGHT_FIXED : DAYNIGHT_GAME;
     double hour = carbon_dn_number("NFS_DAYNIGHT_HOUR",12,0,24);
+    if (carbon_dn_menu_policy) carbon_dn_menu_policy(&mode, &hour);
     double rate = carbon_dn_number("NFS_TEST_DAYNIGHT_RATE",DAYNIGHT_SECONDS_PER_HOUR,.000001,1e9);
     double start = carbon_dn_number("NFS_TEST_DAYNIGHT_START",NAN,0,24);
     carbon_dn_step(&carbon_dn_policy,&input,mode,hour,rate,start,&output);
     carbon_dn_clock.hour = output.hour;
     carbon_dn_clock.weight = output.weight;
     carbon_dn_clock.ready = 1;
-    if (diag_on) {
+    if (diag_on && !refresh) {
         static uint64_t last;
         static double sum_dt;
         static unsigned long long frames;
@@ -343,7 +449,34 @@ void carbon_daynight_advance(Cpu *c, void (*original)(Cpu *)) {
     carbon_dn_write(tod+0x16c,0);
     for (int k=0;k<3;++k) carbon_dn_write(tod+0x150+4*k,sample->light[k]*100000);
     carbon_dn_write(tod+0x15c,1);
+}
+
+void carbon_daynight_advance(Cpu *c, void (*original)(Cpu *)) {
+    if (!carbon_dn_on()) { original(c); return; }
+    uint32_t tod = c->ecx;
+    if (!tod || M32(0x00A99BBCu) != 6) {
+        DaynightClockInput input = {0};
+        DaynightClockOutput output = {0};
+        carbon_dn_step(&carbon_dn_policy,&input,DAYNIGHT_GAME,12,DAYNIGHT_SECONDS_PER_HOUR,NAN,&output);
+        carbon_dn_clock.ready = carbon_dn_clock.blended = 0;
+        original(c);
+        return;
+    }
+    carbon_dn_drive(tod, 0);
     c->esp += 4;
+}
+
+DaynightClock *carbon_lighting_clock_state(uint32_t *world) {
+    uint32_t tod = M32(0x00B77F34u);
+    *world = carbon_dn_clock.ready && carbon_dn_clock.object == tod &&
+        M32(0x00A99BBCu) == 6 ? tod : 0;
+    return &carbon_dn_policy;
+}
+
+void carbon_lighting_clock_sample(uint32_t world, float phase) {
+    if (!world) return;
+    carbon_dn_write(world + 8, phase);
+    carbon_dn_drive(world, 1);
 }
 
 void carbon_daynight_set(Cpu *c, void (*original)(Cpu *)) {
@@ -462,6 +595,32 @@ int carbon_daynight_d65_rig(float *sun, float *ambient) {
     return 1;
 }
 
+int carbon_bounce_sun(float position[4], float rgb[4]) {
+    if (!carbon_dn_on() || M32(0x00A99BBCu) != 6 ||
+        !carbon_dn_clock.ready || !carbon_dn_clock.blended) return 0;
+    memcpy(position,carbon_dn_clock.sample.light,3*sizeof(float));
+    float night = carbon_dn_clock.sample.night;
+    for (unsigned i=0; i<3; ++i)
+        rgb[i] = lighting_mode_d65()
+            ? (1-night)*carbon_dn_clock.record.diffuse[i]*carbon_dn_clock.weight + carbon_dn_clock.moon
+            : carbon_dn_clock.record.diffuse[i]*carbon_dn_clock.weight;
+    return 1;
+}
+
+int carbon_shadow_light(float position[4], float direct[4], float ambient[3]) {
+    if (!carbon_bounce_sun(position,direct)) return 0;
+    const DaynightRecord *record = &carbon_dn_clock.record;
+    int d65 = lighting_mode_d65();
+    float day = 1-carbon_dn_clock.sample.night;
+    float gain = d65 ? record->ambient[3]*.25f : 1;
+    for (unsigned i=0; i<3; ++i) {
+        if (!d65) direct[i] *= day;
+        // The authored ambient also estimates the contribution of the night bake.
+        ambient[i] = record->ambient[i]*gain;
+    }
+    return 1;
+}
+
 static void carbon_dn_observe(unsigned pass) {
     static unsigned seen;
     if (!diag_on || M32(0x00A99BBCu) != 6 || (seen & (1u << pass))) return;
@@ -546,7 +705,7 @@ static void carbon_dn_constants(Cpu *c) {
 }
 
 static void carbon_dn_moon_constants(Cpu *c) {
-    if (!lighting_mode_d65()) return;
+    if (!carbon_dn_on() || !carbon_dn_moon_on()) return;
     uint32_t device = M32(0x00AB0ABCu), vt = device ? M32(device) : 0;
     if (!vt) return;
     float moon[2][4] = {{0},{.992098f,.992098f,.992098f,0}};
@@ -558,7 +717,7 @@ static void carbon_dn_moon_constants(Cpu *c) {
     Cpu upload = *c;
     upload.esp -= sizeof moon;
     memcpy(G+upload.esp,moon,sizeof moon);
-    uint32_t args[] = {device,17,upload.esp,2};
+    uint32_t args[] = {device,17,upload.esp,lighting_mode_d65() ? 2u : 1u};
     call_guest(&upload,M32(vt+109*4),4,args);
 }
 

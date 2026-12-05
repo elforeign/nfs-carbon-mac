@@ -570,8 +570,10 @@ def road_map(raw, centers):
     # All six pairs of road ends have connectors; none has two roads.
     edges = [(8754, 8988), *((8988+i, 8989+i) for i in range(COUNT)),
              (9022, 1534), (9022, 4454), (9022, 4455)]
+    link_segments = []
     for sid, (a, b) in enumerate(edges, 12328):
         pa, pb = struct.unpack_from('<3f', nodes, a*32), struct.unpack_from('<3f', nodes, b*32)
+        link_segments.append((sid, pa, pb))
         direction = unit(sub(pb, pa))
         length = round(math.dist(pa, pb)*65535/1000)
         require(length <= 65535, 'link segment length encoding')
@@ -597,7 +599,7 @@ def road_map(raw, centers):
         struct.pack_into('<H', segments, i*22+10, flags & ~0x40)
     arrays[roads.NODES], arrays[roads.SEGMENTS] = bytes(nodes), bytes(segments)
     arrays[roads.HEADER] = struct.pack('<7H', 1524, 9023, 12366, 0, 2148, 0, 0)
-    return replace_road_arrays(raw, arrays)
+    return replace_road_arrays(raw, arrays), link_segments
 
 
 def replace_road_arrays(raw, arrays):
@@ -730,7 +732,8 @@ def apply(tracks):
     pack = Pack(raw_pack)
     descriptor = grid.tag_data(map_raw, collision_tags(map_raw, grid.CDAT)[grid.CGRD])
     tile_root = next(r for r in roots[2600] if r.kind == w.TILE)
-    tile = cells(collision_body(tile_root), descriptor, pack)
+    graph, link_segments = road_map(map_raw, centers)
+    tile = cells(collision_body(tile_root), descriptor, pack, link_segments)
     replacements = {}
     nodes = [*w.ground.road_nodes(index), *centers]
     for number in (220, 366, 2600):
@@ -781,7 +784,7 @@ def apply(tracks):
             out.pad(16)
             out.add(w.PACK, raw_pack, 16)
         replacements[number] = bytes(out.data)
-    changed_parts = {w.MAP: road_map(map_raw, centers),
+    changed_parts = {w.MAP: graph,
                      w.vis.CONTAINER: panorama_visibility(w.vis.payload_of(index))}
     for part in index.parts:
         if part.kind == 0x34108:
@@ -1616,7 +1619,9 @@ def check_delta(index, stream, base, base_stream):
     from merge import read_section
     aroots, broots = inventory(index, stream), inventory(base, base_stream)
     road = w.scene_data(next(r for r in aroots[366] if r.kind == w.SCENE and w.scene_data(r).number == 366))
-    cut = leg_cut(broots, road.instances[23*96:24*96])
+    approach = road.instances[23*96:24*96]
+    require(len(approach) == 96, 'bridge approach instance missing for the requested world shift')
+    cut = leg_cut(broots, approach)
     rail = next(solid for section in base.sections if section.number == 2100
                 for solid in solids(list(chunks(read_section(base_stream,section)))) if solid_key(solid) == RAIL)
     expected_render = without_reflections(tidy_render(broots[366],cut,rail))
@@ -1734,14 +1739,27 @@ def check_delta(index, stream, base, base_stream):
         for r in range(min(zs),max(zs)+1):
             for c in range(min(xs),max(xs)+1):
                 additions.setdefault(r*columns+c, []).append(key<<16 | i)
-    require(amap.keys() == bmap.keys() | additions.keys(), 'link cell coverage differs')
+    raw, old = collision_body(one(index.parts,w.MAP)), collision_body(one(base.parts,w.MAP))
+    _,aa,ns,ss,at = roads._reader(raw)
+    _,ba,bns,bss,bt = roads._reader(old)
+    selectors = {}
+    for sid in range(len(bss), len(ss)):
+        a, b = ss[sid][:2]
+        require(max(a, b) < len(ns), 'link road selector endpoint outside graph')
+        xs = [math.floor((ns[n][0]-origin[0])/spacing) for n in (a,b)]
+        zs = [math.floor((ns[n][2]-origin[2])/spacing) for n in (a,b)]
+        for r in range(min(zs), max(zs)+1):
+            for c in range(min(xs), max(xs)+1):
+                selectors.setdefault(r*columns+c, []).append(sid)
+    require(amap.keys() == bmap.keys() | additions.keys() | selectors.keys(), 'link cell coverage differs')
     for cid, a in amap.items():
         b = bmap.get(cid)
         before = [[v[0] for v in struct.iter_unpack('<I',f)] for f in grid.families(b)] if b else [[],[],[],[]]
         after = [[v[0] for v in struct.iter_unpack('<I',f)] for f in grid.families(a)]
         require(a[:4] == (b[:4] if b else bytes(4)) and struct.unpack_from('<HH',a,4) == (cid,2600),
                 'link cell prefix/owner differs')
-        require(after == [before[0]+additions.get(cid,[]),*before[1:]], 'link cell references differ')
+        require(after[:3] == [before[0]+additions.get(cid,[]),*before[1:3]], 'link cell references differ')
+        require(after[3] == before[3]+selectors.get(cid,[]), 'link cell road selectors differ')
     def other_resident(roots):
         return [(r.kind,r.payload) for r in roots[2600] if r.kind not in (0,w.TILE) and
                 not (r.kind == w.PACK and u32(collision_body(r),4) in (key,220,134,192))]
@@ -1764,9 +1782,6 @@ def check_delta(index, stream, base, base_stream):
             require(a.payload == expected, 'link global overrides differ')
         else:
             require(a.payload == b.payload, 'link changed unrelated global chunk')
-    raw, old = collision_body(one(index.parts,w.MAP)), collision_body(one(base.parts,w.MAP))
-    _,aa,ns,ss,at = roads._reader(raw)
-    _,ba,bns,bss,bt = roads._reader(old)
     start = min(t[3] for t in bt.values() if t[2])
     prefix = bytearray(raw[:start])
     for k,(p,_,_,_) in at.items():
@@ -1813,6 +1828,7 @@ def check_delta(index, stream, base, base_stream):
     grid_report = grid.check(component,cell_section=2600,tile_section=2600,segment_limit=12366)
     return dict(new_cells=len(amap.keys()-bmap.keys()), touched_cells=len(additions),
                 new_references=sum(len(v) for v in additions.values()),
+                indexed_link_segments=len({sid for ids in selectors.values() for sid in ids}),
                 tile_bytes=len(tile), grid=grid_report)
 
 

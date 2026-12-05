@@ -20,6 +20,7 @@ Vehicles: traffic 1 active of 4 (one inactive, one null, one bad vtable =
 unknown 1), cops 2/2 with the pursuit member starred, exact positions, 0 guest
 bytes changed; no managers = no line. ISimable read at the IVehicle (v, not
 v-94) fails the witness: traffic 0/4, unknown 4, exit 1.
+Coast camera: one requested still at the cut, zero when an observation is missing.
 Exit 3 without translated private originals used for the query cross-check.
 """
 import hashlib
@@ -49,6 +50,9 @@ HARNESS = r'''
 uint8_t *G;
 int diag_on=1;
 static unsigned reads, logs;
+static uint64_t frame, shot;
+uint64_t diag_current_frame(void){return frame;}
+void diag_shot_request(uint64_t wanted){shot=wanted;}
 static char line[4096];
 static uint32_t r32(uint32_t a){++reads;uint32_t v;memcpy(&v,G+a,4);return v;}
 static uint16_t r16(uint32_t a){++reads;uint16_t v;memcpy(&v,G+a,2);return v;}
@@ -73,6 +77,18 @@ static unsigned starts;
 static void native_start(Cpu *c){++starts;const float h[3]={1,0,0};memcpy(G+0x60000,h,12);c->eax=0x12345678;c->esp+=4;}
 int main(int argc,char **argv){
  CHECK(argc==2);G=calloc(1,0xC00000);CHECK(G);
+ unsetenv("NFS_CARBON_C3_ROUTE");
+ if(!strcmp(argv[1],"coast-camera")){
+   setenv("NFS_CARBON_C3_ROUTE","coast-forward",1);
+   put32(0xA99BBC,6);put32(0xB77E84,12349);
+   const float before[3]={3163.f,-1670.f,10.f}, after[3]={3156.f,-1673.f,10.f};
+   frame=100;memcpy(G+0xB70720,before,12);carbon_census_coast_camera();
+   frame=101;memcpy(G+0xB70720,after,12);carbon_census_coast_camera();
+   CHECK(shot==102&&logs==1&&strstr(line,"changed=1 sides=0,1 previous_frame=100"));
+   frame=103;memcpy(G+0xB70720,before,12);carbon_census_coast_camera();
+   CHECK(shot==102&&logs==1);
+   return 0;
+ }
  unsetenv("NFS_CARBON_C3_HEADING");
  if(!strncmp(argv[1],"bad-heading=",12)){
    setenv("NFS_CARBON_C3_HEADING",argv[1]+12,1);setenv("NFS_CARBON_SKIPFE_START","1,2,3",1);setenv("NFS_CARBON_SKIPFE","1",1);
@@ -270,8 +286,8 @@ def main():
         (tmp / 'fixture.c').write_text(HARNESS)
         (tmp / 'native.inc').write_text(native)
         variants = {'good': source, 'wrong-status': source.replace('M32(record + 0x0C)', 'M32(record + 0x10)'),
-                    'pre-call': source.replace('    original(c);\n    if (carbon_census_enabled() && M8(0x00B7420Cu)) ++carbon_census_loading;',
-                                              '    if (carbon_census_enabled() && M8(0x00B7420Cu)) ++carbon_census_loading;\n    original(c);'),
+                    'pre-call': source.replace('    original(c);\n    if (carbon_census_enabled()) {\n        if (M8(0x00B7420Cu)) ++carbon_census_loading;',
+                                              '    if (carbon_census_enabled() && M8(0x00B7420Cu)) ++carbon_census_loading;\n    original(c);\n    if (carbon_census_enabled()) {'),
                     'velocity-at-stream': source.replace('M32(streamer + 0xE0 + 4 * i)', 'M32(streamer + 0xD0 + 4 * i)'),
                     'sim-at-ivehicle': source.replace('uint32_t sim = v - 0x94,', 'uint32_t sim = v,'),
                     'pre-heading': source.replace('    original(c);\n    memcpy(gptr(direction), heading, sizeof heading);',
@@ -287,6 +303,7 @@ def main():
                 result = run([binary, mode], 1 if name != 'good' and mode == 'on' else 0)
                 print(f'{name}/{mode}: {(result.stdout or result.stderr).strip()[:280]}')
             if name == 'good':
+                run([binary, 'coast-camera'])
                 for value in ('nan,1', '0,0', '1,2,3', '1', 'inf,0'):
                     run([binary, 'bad-heading='+value], 2)
     return 0

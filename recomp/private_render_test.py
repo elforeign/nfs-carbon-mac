@@ -31,9 +31,10 @@ def main():
     private_hdr=selected_source(HERE.parent/'runtime/hdrclip.m')
     pattern=r'\b(?:M32|MF32)\(0x'
     assert len(re.findall(pattern,hdr))==3
-    # Job 7 selects native Carbon storage/flow/sim reads; MW reads stay forbidden.
-    native_addresses={0xAB08F8,0xAB0690,0xAB0694,0xAB04F4,0xAB04D8,0xAB0B4C,
-                      0xA99BBC,0xB4CFD8} | {b+4*i for b in (0xB42F48,0xB42F54,0xB42F60) for i in range(3)}
+    # Native HDR storage, flow, clock, and the directional pass's bound depth and camera.
+    native_addresses={0xAB08F8,0xAB0690,0xAB0694,0xAB04F4,0xAB04F8,0xAB04D8,0xAB0B4C,
+                      0xA99BBC,0xB4CFD8,0xB4AF90} | {b+4*i for b in (0xB42F48,0xB42F54,0xB42F60) for i in range(3)}
+    assert 'rt_sun_carbon_post(carbon_hdr_rt(M32(0x00AB04F4u)),carbon_hdr_rt(M32(0x00AB04F8u))' in private_hdr
     def native_hdr_only(source):
         addresses={int(value,16) for value in re.findall(r'\b(?:M32|MF32)\(0x([0-9A-Fa-f]+)u?\)',source)}
         assert addresses==native_addresses,(addresses-native_addresses,native_addresses-addresses)
@@ -78,7 +79,7 @@ void diag_event(const char*fmt,...){(void)fmt;++events;}
 // Capture clock behavior is exercised by diag_capture_test; this fixture checks PNG bytes.
 void diag_capture_begin(void){}
 void diag_capture_end(void){}
-'''+(HERE/'private_runtime/frame_shots.h').read_text()+'\nstatic void present(void)'+body(d3d,'present')+'\nstatic int v_Present(Cpu*c)'+body(d3d,'v_Present')+'\nvoid diag_png(const char*path,const void*bgra,uint32_t w,uint32_t h,uint32_t pitch,int keep_alpha)'+png+'''
+'''+(HERE/'private_runtime/frame_shots.h').read_text()+'\nstatic void present(void)'+body(d3d,'present')+'\nstatic int v_Present(Cpu*c)'+body(d3d,'v_Present')+'\nint diag_png(const char*path,const void*bgra,uint32_t w,uint32_t h,uint32_t pitch,int keep_alpha)'+png+'''
 int main(int argc,char**argv){CHECK(argc==2);Cpu c={0};c.esp=0x8000;dev.frame_draws=9;CHECK(v_Present(&c)==1);CHECK(presents==1&&yields==1&&menus==1);CHECK(c.esp==0x8018);CHECK(dev.frames==1&&dev.frame_draws==0&&last_frame==1&&last_draws==9);CHECK(events==1);
  diag_on=0;c.esp=0x8000;CHECK(v_Present(&c)==1&&events==1&&dev.frames==2&&presents==2&&menus==2);CHECK(private_shot_due(1)==0);diag_on=1;
  unsetenv("BOOT_DIAG_SHOTS");unsetenv("BOOT_DIAG_SHOT_EVERY");CHECK(private_shot_due(1)==2&&private_shot_due(3)==2&&private_shot_due(4)==0&&private_shot_due(300)==2);

@@ -149,9 +149,15 @@ def prepare_archive(base, out, manifest_path, proof_path):
     for name in ('image.json', 'imports.c', 'funcs.h', 'table.c'):
         shutil.copy2(base / name, out / name)
     archive = out / (prefix + '.a')
-    archive.unlink(missing_ok=True)
+    # Keep the previous archive detectable if regeneration fails before replacement.
     pending = out / (prefix + '.a.pending')
     shutil.copy2(base / (prefix + '.a'), pending)
+    build_metadata = base / 'build.json'
+    hook_digest = None
+    if build_metadata.is_file():
+        build = json.loads(build_metadata.read_text())
+        if build.get('archive_sha256') == hashlib.sha256(pending.read_bytes()).hexdigest():
+            hook_digest = build.get('hook_registry_sha256')
     found = []
     resolution_found = []
     audio_found = []
@@ -191,6 +197,7 @@ def prepare_archive(base, out, manifest_path, proof_path):
     (out / 'world_archive.json').write_text(json.dumps({
         'sha256': manifest['sha256'], 'hooks': sorted(found), 'resolution_hooks': sorted(resolution_found), 'audio_hooks': sorted(audio_found),
         'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+        'hook_registry_sha256': hook_digest,
         'config_sha256': hashlib.sha256(header.encode()).hexdigest() if header else None}, indent=2) + '\n')
     print(f'PRIVATE WORLD ARCHIVE PASS hooks={len(found)} objects={len(objects)} archive={archive}')
     return archive

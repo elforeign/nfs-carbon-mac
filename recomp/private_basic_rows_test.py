@@ -124,6 +124,7 @@ void portmenu_status(const char *format, ...) {
 /* PRODUCTION_RESTART */
 /* Dedicated devrows and port-settings fixtures check these live callbacks. */
 void carbon_envcube_apply(int v) { (void)v; }
+void carbon_coat_refresh_cache(void) {}
 void carbon_ao_set(int v) { (void)v; }
 void carbon_audio_surround_set(int v) { (void)v; }
 int carbon_audio_surround_get(void) { return 1; }

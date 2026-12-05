@@ -66,7 +66,10 @@ static void project(Cpu *c) {
     ++samples;
 }
 const char *app_start(int argc, char **argv) { return argc > 1 ? argv[1] : NULL; }
+static int world_choice_init(void) { return 0; } /* Standalone Carbon. */
 static void private_settings_init(void) {}
+static void lighting_mode_register(void) {}
+static void lighting_mode_load(void) {}
 void settings_init(void) { setenv("NFS_CARBON_MINIMAP", "atlas", 1); }
 static void private_world_init(void) {}
 '''
@@ -127,6 +130,7 @@ static jmp_buf finished;
 uint64_t host_ticks(void) { return (1ull + elapsed) * 1000000000ull; }
 void diag_event(const char *fmt, ...) { (void)fmt; }
 static void private_mix_frame(uint64_t frame) { (void)frame; }
+static void mem_sample(uint64_t frame, uint64_t now) { (void)frame; (void)now; }
 void carbon_unlock_frame(void) {}
 void carbon_devrows_frame(void) {}
 void carbon_addons_gameplay_frame(void) {}

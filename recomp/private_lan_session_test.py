@@ -62,9 +62,11 @@ HARNESS = r'''
 #include <unistd.h>
 #include <sys/wait.h>
 #include "game_ws2.h"
+#include "settings.h"
 #include "carbon_lan_session.c"
 uint8_t *G;
 int diag_on=0,boot_trace=0;
+Setting *settings_find(const char *id){(void)id;return NULL;}
 __thread uint32_t last_error;
 static unsigned checks,failures,imports,allocations_live;
 static uint32_t heap=0x1000000;
@@ -195,6 +197,39 @@ static int process_pair(Cpu *c,CarbonLanIdentity a,CarbonLanIdentity b){
         me.unreliable+peer.unreliable,me.callbacks,peer.callbacks,failures);
     return failures?1:0;
 }
+static void race_finish_packets(Cpu *c){
+    CarbonLanSession peer={.script_peer=1,.identity={{101},{202}}};
+    uint32_t packet=0xF00000;
+    unsigned char finish[]={'C','3','G','N',0,0,0,0xD,0,0,0,1,0,0,0,202};
+    memcpy(G+packet,finish,sizeof finish);
+    CHECK(lan_race_type(finish+4,12,202)==0xD);
+    CHECK(!lan_race_type(finish+4,12,101)&&!lan_race_type(finish+4,11,202));
+    lan_race_receive(c,&peer,packet,sizeof finish,0);
+    CHECK(peer.replay_count==0);
+    lan_race_receive(c,&peer,packet,sizeof finish,1);
+    CHECK(peer.replay_count==1&&peer.replay[0].reliable&&peer.replay[0].size==sizeof finish);
+    finish[7]=0xE;finish[15]=101;
+    CHECK(!memcmp(peer.replay[0].bytes,finish,sizeof finish));
+    CHECK(lan_race_type(peer.replay[0].bytes+4,12,101)==0xE);
+    finish[11]=2;
+    CHECK(!lan_race_type(finish+4,12,101));
+}
+static void race_player_lookup(Cpu *c){
+    uint32_t endpoint=0xF00000,host=endpoint+0x20,peer=host+0x30;
+    M32(endpoint+4)=host;M32(endpoint+8)=peer;
+    M32(host+4)=101;M32(peer+4)=202;
+    strcpy(gptr(host+0x10),"Local Alpha");strcpy(gptr(peer+0x10),"Local Beta");
+    Cpu probe=*c;probe.ecx=endpoint;
+    M32(probe.esp+4)=0x009F4DC0;M32(probe.esp+8)=202;
+    lan_race_player_by_id(&probe);
+    CHECK(probe.eax==peer&&probe.esp==c->esp+12);
+    probe=*c;probe.ecx=endpoint;M32(probe.esp+8)=303;
+    lan_race_player_by_id(&probe);
+    CHECK(!probe.eax&&probe.esp==c->esp+12);
+    probe=*c;probe.ecx=endpoint;M32(probe.esp+4)=host+0x10;
+    lan_race_player_by_name(&probe);
+    CHECK(probe.eax==host&&probe.esp==c->esp+8);
+}
 int main(int argc,char **argv){
     if(argc<2)return 2;G=calloc(1,0x4000000);FILE *f=fopen(argv[1],"rb");
     if(!f||fread(G,1,0xC00000,f)!=0xC00000)return 2;fclose(f);
@@ -202,6 +237,8 @@ int main(int argc,char **argv){
     /* Prove the provider's own bind/send boundary without the shim override. */
     unsetenv("NFS_LAN_LOOPBACK");unsetenv("NFS_LAN_REAL");
     Cpu c={0};c.esp=0x3F00000;c.cw=0x37F;
+    race_finish_packets(&c);
+    race_player_lookup(&c);
     CarbonLanIdentity a={101,"Local Alpha",31000},b={202,"Local Beta",31001};
     /* FALLBACK_CALLS */
     CarbonLanIdentity missing=a;missing.id=0;

@@ -20,7 +20,7 @@
   "bindings": {
     "carbon_simrate.c": {
       "source": "carbon_simrate.c",
-      "sha256": "137c9e34b506f9b2d2c1d1a59726469e2f96af5404a07a10a30b1b99be4545ee",
+      "sha256": "4a3eed213a8a65b7e20a70b056412be92647b6ddfa4b8bcc15325aedc85ae342",
       "functions": {
         "carbon_simrate_step": {
           "write": [
@@ -33,6 +33,23 @@
             7717456,
             10232972,
             10402664
+          ]
+        },
+        "carbon_simrate_burnout": {
+          "read": [
+            10233992
+          ]
+        },
+        "carbon_simrate_checksign": {
+          "read": [
+            10892692
+          ]
+        },
+        "carbon_simrate_real_time": {
+          "read": [
+            10233444,
+            10314580,
+            10367456
           ]
         }
       }

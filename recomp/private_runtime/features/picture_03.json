@@ -68,6 +68,19 @@
       "guest_layouts": {
         "camera": "0071B780 thiscall ECX platform, [esp+4] view; view +8 type, +40 camera, +50 viewport (+14/+18 size), +10 pixels per unit. Platform +40/+C0 projections. 0071B99D multiply precedes culling planes."
       }
+    },
+    "carbon_movie_fit.c": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": [
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": [],
+      "guest_layouts": {
+        "movie_quad": "0071C770 cdecl: return 0070EFC4 from FE adapter; [esp+4] quad, [esp+8] texture. Four XY pairs at stride 16. FE movie descriptor 00A97BF0, name buffer 00A97A88, present width/height 00AB06FC/00AB0700."
+      }
     }
   },
   "staged_sources": {
@@ -76,7 +89,8 @@
     "game_frontend_begin.h": "game_frontend_begin.h",
     "game_frontend_end.h": "game_frontend_end.h",
     "game_frontend_clip.h": "game_frontend_clip.h",
-    "game_camera_wide.c": "game_camera_wide.h"
+    "game_camera_wide.c": "game_camera_wide.h",
+    "carbon_movie_fit.c": "carbon_movie_fit.c"
   },
   "bindings": {
     "game_widescreen.h": {
@@ -107,6 +121,11 @@
     "game_camera_wide.c": {
       "source": "game_camera_wide.h",
       "sha256": "f5a6bccf811f0a159fd2e37c3bb3dfdd77eca5fc95b0ab4ce868625406b4863d",
+      "functions": {}
+    },
+    "carbon_movie_fit.c": {
+      "source": "carbon_movie_fit.c",
+      "sha256": "71c81124ffaaf8e051dd830f5528b88e481e0f7e6322dc4bd2ff8a6331fcea41",
       "functions": {}
     }
   },

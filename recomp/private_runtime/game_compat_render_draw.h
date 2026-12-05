@@ -26,7 +26,7 @@ static id<MTLTexture> carbon_ao_receiver(id<MTLTexture> depth) {
     if(ssao_serial!=frame_serial || ssao_depth!=depth)return nil;
     if(built_serial==frame_serial && built_depth==depth)return ssao_mask.tex;
     if(!ssao_depth_prepare(depth))return nil;
-    ssao_open(ssao_half_depth,0);
+    ssao_open(ssao_half_depth,0,nil);
     rt_render_list_replay(ssao_rec,enc);end_pass();memset(&ssao_eb,0,sizeof ssao_eb);
     built_serial=frame_serial;built_depth=depth;
     return ssao_mask.tex;

@@ -185,16 +185,22 @@ def _disabled_bytes(manifest=None):
 
 def stage_disabled(dst, manifest=None):
     """Generate one selected TU from a fixed, reviewed typed implementation."""
-    (dst / 'disabled_providers.m').write_bytes(_disabled_bytes(manifest))
-    return 'disabled_providers.m'
+    path = dst / 'disabled_providers.m'
+    data = _disabled_bytes(manifest)
+    if not path.is_file() or path.read_bytes() != data:
+        path.write_bytes(data)
+    return path.name
 
 
 def stage_sources(dst, manifest):
     directory = Path(manifest['_private_registry']['directory'])
+    target = manifest['targets']['private']
     for name in OPTIONAL_INCLUDES:
         if not (directory / name).exists():
             (dst / name).unlink(missing_ok=True)
-    for selected, original in manifest['targets']['private']['staged_sources'].items():
+    for selected, original in target['staged_sources'].items():
+        if selected == target['disabled_provider']:
+            continue  # The filtered provider is produced by stage_disabled below.
         if original in OPTIONAL_INCLUDES and not (directory / original).exists():
             (dst / selected).unlink(missing_ok=True)
             continue
@@ -231,14 +237,15 @@ def check_disabled_boundary(objects, provider, manifest=None):
     return len(declared)
 
 
-def audit_unit(path, flags, ranges):
+def audit_unit(path, flags, ranges, *, expanded=None):
     """Audit a real preprocessed TU, retaining #line origins from every include."""
     path = Path(path)
-    expanded = path.with_name(path.name + '.preprocessed')
-    result = subprocess.run(['clang', *flags, '-E', str(path), '-o', str(expanded)],
-                            capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError(result.stderr[-2000:])
+    if expanded is None:
+        expanded = path.with_name(path.name + '.preprocessed')
+        result = subprocess.run(['clang', *flags, '-E', str(path), '-o', str(expanded)],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr[-2000:])
     language = {'.c': 'cpp-output', '.m': 'objective-c-cpp-output',
                 '.mm': 'objective-c++-cpp-output', '.cpp': 'c++-cpp-output'}[path.suffix]
     result = subprocess.run(['clang', '-w', '-fobjc-arc', '-x', language,

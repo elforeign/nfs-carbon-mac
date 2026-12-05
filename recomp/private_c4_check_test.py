@@ -1,5 +1,7 @@
 """C4 coast fixtures: both directions pass (2/2); a new destination pursuit
 ID in the Rockport-to-Palmont log makes that direction fail (1/2).
+Palmont follow: 1/1 with adjacent active samples for the same cop, 0/1 if
+the cut is crossed by a different cop or the original drops out of census.
 """
 from pathlib import Path
 import subprocess
@@ -88,6 +90,20 @@ def main():
     assert not c4.check(short, city, 'forward')[0]
     wrong_direction = c4.check(drive('reverse'), city, 'forward')
     assert not wrong_direction[0], wrong_direction[1]
+
+    def follows(cop_after, missing=False):
+        trace = [tick(5, point(1.)), tick(10, point(12.)), pursuit(10),
+                 census(10, [], [car('0000000a', point(2.), True)]),
+                 tick(30, point(40.)), pursuit(30),
+                 census(30, [], [car(cop_after, point(26.), True)])]
+        if missing:
+            trace.insert(4, census(20, [], []))
+        ticks, vehicles, pursuits, _ = c4.evidence(trace)
+        return c4.palmont_follow(ticks, vehicles, pursuits, 'forward')
+
+    assert follows('0000000a') == {'0000000a': (10, 30)}
+    assert not follows('0000000b')
+    assert not follows('0000000a', missing=True)
     try:
         c4.check(['f1 t0 vehicles: traffic=1/1 cops=0/0 unknown=0 T=1,2,3 C=-'], city, 'forward')
     except ValueError:

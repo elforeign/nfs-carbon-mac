@@ -11,6 +11,12 @@ unsigned carbon_lan_session_open(Cpu *,const CarbonLanIdentity *,const CarbonLan
 int carbon_lan_session_tick(Cpu *,unsigned);
 int carbon_lan_session_send(Cpu *,unsigned,const void *,unsigned,int);
 unsigned carbon_lan_session_receive(unsigned,void *,unsigned,int *);
+uint32_t carbon_lan_session_launch(Cpu *,unsigned);
+int carbon_lan_session_loaded(unsigned);
+int carbon_lan_session_start(Cpu *,unsigned);
+void carbon_lan_session_script_peer(unsigned);
+unsigned carbon_lan_session_racers(unsigned,uint32_t [2]);
+int carbon_lan_session_results(unsigned);
 void carbon_lan_session_close(Cpu *,unsigned);
 uint16_t carbon_lan_session_reserve(Cpu *,uint32_t);
 void carbon_lan_session_unreserve(Cpu *,uint16_t);
@@ -18,6 +24,7 @@ void carbon_lan_session_unreserve(Cpu *,uint16_t);
 enum { CARBON_LAN_IDLE, CARBON_LAN_BROWSE, CARBON_LAN_HOST,
        CARBON_LAN_JOINING, CARBON_LAN_ROOM, CARBON_LAN_ERROR };
 enum { CARBON_LAN_ROWS=8, CARBON_LAN_EXPIRY_MS=3000 };
+enum { CARBON_LAN_LOADING=1, CARBON_LAN_LOADED, CARBON_LAN_COUNTDOWN };
 typedef struct {
     uint64_t id,nonce,seen;
     uint32_t address;
@@ -25,7 +32,8 @@ typedef struct {
     char name[32];
 } CarbonLanListing;
 typedef struct {
-    int state,fd,hosting,local_ready,remote_ready,agreed;
+    int state,fd,hosting,local_ready,remote_ready,agreed,sent_ready;
+    int race_phase,peer_phase,disconnected;
     unsigned session,count;
     uint32_t address;
     uint16_t game_port,control_port;

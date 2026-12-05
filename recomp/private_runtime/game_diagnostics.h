@@ -11,8 +11,7 @@
 // <dir>/events.log     every import and host (COM) call: frame, thread, name, arguments, result, call site
 // <dir>/frames.log     one line per frame: draws, time, bump heap; game-flow state changes
 // <dir>/calls.txt      calls per import and per COM method so far (rewritten every 30 s), e.g. to see which stubs run
-// <dir>/mem.log        every 10 s: rss, footprint, malloc, Metal allocations, the guest heaps, Metal copies by kind, render
-//                      caches, the guest's D3D objects by kind (live/retired/with a Metal copy, guest MB)
+// <dir>/mem.log        every 10 s: process RSS, physical footprint, host malloc in use and Metal allocations
 // <dir>/stats.log      once a second: fps, frame time p50/p99/max, process RSS, bump/resource/game heap use and
 //                      high-water marks, live GPU textures/buffers, mix RMS per channel (FL FR C LFE BL BR), game-flow state (3 front end, 6 racing),
 //                      the game's shared string pool (sstr: strings, bytes of 32768, peaks), the DualSense's adaptive trigger modes and lightbar colour as last decided (padfx.m). BOOT_DIAG_DRAWS also takes
@@ -86,7 +85,7 @@ static void load_symbols(void) { /* Unsupported engine diagnostic. */ }
 // alpha D3D9 doesn't display (often 0 where draws mask it out).
 // A path ending in .jpg writes an overview: scaled down to at most 960 pixels wide, JPEG quality 0.8 (~50-100 KB
 // instead of several MB at 4K); anything else is a full-size PNG.
-void diag_png(const char *path, const void *bgra, uint32_t w, uint32_t h, uint32_t pitch, int keep_alpha) {
+int diag_png(const char *path, const void *bgra, uint32_t w, uint32_t h, uint32_t pitch, int keep_alpha) {
     diag_capture_begin();
     size_t n = strlen(path);
     int small = n > 4 && !strcmp(path + n - 4, ".jpg");
@@ -107,13 +106,14 @@ void diag_png(const char *path, const void *bgra, uint32_t w, uint32_t h, uint32
     }
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)n, false);
     CGImageDestinationRef dst = img ? CGImageDestinationCreateWithURL(url, small ? CFSTR("public.jpeg") : CFSTR("public.png"), 1, NULL) : NULL;
+    int ok = 0;
     if (dst) {
         float quality = 0.8f;
         CFNumberRef q = CFNumberCreate(NULL, kCFNumberFloatType, &quality);
         const void *k[1] = {kCGImageDestinationLossyCompressionQuality}, *v[1] = {q};
         CFDictionaryRef opt = small ? CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
         CGImageDestinationAddImage(dst, img, opt);
-        CGImageDestinationFinalize(dst);
+        ok = CGImageDestinationFinalize(dst);
         if (opt) CFRelease(opt);
         CFRelease(q);
         CFRelease(dst);
@@ -123,6 +123,7 @@ void diag_png(const char *path, const void *bgra, uint32_t w, uint32_t h, uint32
     CFRelease(url);
     CGColorSpaceRelease(cs);
     diag_capture_end();
+    return ok;
 }
 
 const char *diag_symbol(uint32_t a, uint32_t *off) { if(off)*off=0;return NULL; }
@@ -337,13 +338,30 @@ static uint64_t peak_rss;
 static int cmp_float(const void *a, const void *b) { /* Unsupported engine diagnostic. */ return (int){0}; }
 static uint64_t rss_bytes(void) { /* Unsupported engine diagnostic. */ return (uint64_t){0}; }
 uint64_t diag_rss_bytes(void) { /* Unsupported engine diagnostic. */ return (uint64_t){0}; }   // report.m: the session log's perf.tsv
-// mem.log, every 10 s: where the process memory is, to tell a working set that plateaus from a leak. rss and
-// footprint (what Activity Monitor shows: phys_footprint, includes the GPU memory the process owns); malloc (host
-// heap in use, all zones); metal (MTLDevice.currentAllocatedSize: every Metal resource); the guest heaps; render.m's
-// Metal copies of guest textures (tex), render targets (rt), MSAA targets, buffers, and its caches (shaders,
-// pipelines, depth-stencil and sampler states); the guest's D3D objects by kind (live / retired / with a GPU copy / guest MB).
 static FILE *mem_f;
-static void mem_second(uint64_t frame, uint64_t now, uint32_t state) { /* Unsupported engine diagnostic. */ }
+static void mem_sample(uint64_t frame, uint64_t now) {
+    if (!mem_f) {
+        char path[4096];
+        snprintf(path, sizeof path, "%s/mem.log", diag_dir);
+        if (!(mem_f = fopen(path, "w"))) return;
+    }
+    task_vm_info_data_t vm = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    int have_vm = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS;
+    uint64_t rss = have_vm ? vm.resident_size : 0;
+    uint64_t footprint = have_vm && count >= TASK_VM_INFO_REV1_COUNT ? vm.phys_footprint : 0;
+    malloc_statistics_t heap = {0};
+    malloc_zone_statistics(NULL, &heap);
+    void render_mem_stats(int64_t stats[16]);
+    uint32_t private_report_flow(void);
+    int64_t render[16];
+    render_mem_stats(render);
+    const double mib = 1048576.0;
+    fprintf(mem_f, "t %.1f frame %llu flow %u rss %.0f footprint %.0f malloc %.0f (%u blocks) metal %.0f\n",
+            now / 1e9, (unsigned long long)frame, private_report_flow(),
+            rss / mib, footprint / mib, heap.size_in_use / mib, heap.blocks_in_use, render[12] / mib);
+    fflush(mem_f);
+}
 // The player car's speed in m/s, or -1 when there is none (front end): the sound engine's copy of it, which it keeps
 // whoever drives (the player or BOOT_AUTODRIVE's AI): SndCamera::m_PLayerCars[0] (009142D0, NumPlayers 008EF998;
 // IsPlayerGoingFastEnough 004DDE10 reads them) -> EAXCar +0x34 EAX_CarState -> velocity at +0x50/54/58
@@ -387,8 +405,14 @@ void diag_frame(uint64_t frame, uint64_t draws) {
     carbon_addons_gameplay_frame();
 #endif
     __atomic_store_n(&frame_now, frame, __ATOMIC_RELEASE);
-    __atomic_store_n(&last_frame_ns, host_ticks(), __ATOMIC_RELEASE);
+    uint64_t now = host_ticks();
+    __atomic_store_n(&last_frame_ns, now, __ATOMIC_RELEASE);
     if (!diag_on) return;
+    static uint64_t next_mem_ns;
+    if (now >= next_mem_ns) {
+        next_mem_ns = now + 10000000000ull;
+        mem_sample(frame, now);
+    }
     if (!have_game_thread) { game_thread = pthread_self(); have_game_thread = 1; }   // diag_profile.h samples it
     private_mix_frame(frame);
 }

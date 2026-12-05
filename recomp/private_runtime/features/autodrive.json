@@ -56,12 +56,12 @@
     },
     "carbon_census.h": {
       "source": "carbon_census.h",
-      "sha256": "0ae981cb7f94123ce9af3f000cce3bbe3af9aa556afa4ef04140d2d66275d406",
+      "sha256": "81865407d24ec8c7dd62c9dcfe812eceee2f535a774a8939bd6ff29fcbf541f0",
       "functions": {}
     },
     "carbon_c3drive.h": {
       "source": "carbon_c3drive.h",
-      "sha256": "d62590366fce37136924e07497d832d019c2d58ffa98f76d1f802a945918f3b4",
+      "sha256": "26e17b318e00ed641ef904e4c7229d7ffa1c1fcc2e506471c18cd530861ac96a",
       "functions": {}
     }
   },

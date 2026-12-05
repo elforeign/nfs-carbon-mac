@@ -69,7 +69,7 @@
     },
     "game_hdr_compose.h": {
       "source": "game_hdr_compose.h",
-      "sha256": "d07cd452ef026bcaae4f5f3873aeb57a331e575d39ee3d780b8f4add7c0671b4",
+      "sha256": "ea4ed4ec1d3e0993641293ad6a47a9d99cd9cd30cd3951f57fae3566a68b6571",
       "functions": {}
     },
     "game_hdr_present_end.h": {

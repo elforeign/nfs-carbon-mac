@@ -20,9 +20,9 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-sys.path[:0] = [str(HERE), str(HERE.parent)]
-import carbon_car as cc
+sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parents[1] / 'tools')]
 import x360_tex as xt
+from setup_kit import car_convert
 from formats import FormatError, require
 from c3_link import SHIFT as WORLD_SHIFT  # Rockport's physics (X, Z) in the combined world
 
@@ -81,7 +81,7 @@ def inputs(mw_root, carbon_root):
 
 def source_canvas(path):
     raw = Path(path).read_bytes()
-    parts = list(cc.children(raw))
+    parts = list(car_convert.children(raw))
     require(len(parts) == 64, 'source tile count differs from 64')
     canvas = np.zeros((1024, 1024, 4), np.uint8)
     seen = set()
@@ -115,8 +115,8 @@ class Pack:
 def read_stock(path, base):
     """Writer input reader; the output checker below does not use this path."""
     raw = Path(path).read_bytes()
-    chunks = {cid: (off, size) for cid, off, size in cc.walk(raw)}
-    require(cc.u32(raw, chunks[0x33310001][0]+8) == 8, 'stock TPK version')
+    chunks = {cid: (off, size) for cid, off, size in car_convert.walk(raw)}
+    require(car_convert.u32(raw, chunks[0x33310001][0]+8) == 8, 'stock TPK version')
     index, size = chunks[0x33310003]
     entries = list(struct.iter_unpack('<6I', raw[index+8:index+8+size]))
     require(len(entries) == 256, 'stock tile count')
@@ -124,7 +124,7 @@ def read_stock(path, base):
     require([e[0] for e in entries] == sorted(expected), 'stock full-name hashes/order')
     for entry in entries:
         native_stream(raw, entry)
-    blobs = {e[0]: cc.unpack_entry(raw, e) for e in entries}
+    blobs = {e[0]: car_convert.unpack_entry(raw, e) for e in entries}
     for e in entries:
         blob = blobs[e[0]]
         require(e[3:] == (PIXELS+RECORD, 0x200, 0), 'stock index layout')
@@ -300,7 +300,7 @@ def write_pack(pack, pixels=None):
     output = bytearray(raw[:start]) + data + raw[end:]
     delta = len(data)-pack.data_size
     struct.pack_into('<I', output, 4, len(output)-8)
-    struct.pack_into('<I', output, pack.container_offset+4, cc.u32(raw, pack.container_offset+4)+delta)
+    struct.pack_into('<I', output, pack.container_offset+4, car_convert.u32(raw, pack.container_offset+4)+delta)
     struct.pack_into('<I', output, pack.data_offset+4, len(data))
     for i, entry in enumerate(pack.entries):
         struct.pack_into('<6I', output, pack.index_offset+8+24*i, *rows[entry[0]])
@@ -448,7 +448,7 @@ def stock_canvas(pack):
 
 
 def checked_pack(raw, base):
-    """Independent bounded walker and streaming reader, not cc.unpack_entry.
+    """Independent bounded walker and streaming reader for output checks.
 
     Validate every source/destination span before copying or decoding. Native
     JDLZ and generated RAWW share only their bounded decompression primitive.

@@ -4,11 +4,13 @@ Each drive must reach the two native approaches in order through the coast
 corridor. Its vehicle census must see traffic on each approach. The same
 nonzero local pursuit must have live cops at every pursuit sample from the
 source mouth to the destination mouth. Cop IDs in that pursuit at both mouths
-are reported separately from destination reinforcements.
+are reported separately from destination reinforcements. The optional
+Palmont follow check requires a chasing cop to cross the cut after the player.
 Exit 0 PASS, 1 FAIL, 3 without the private coast pair or retail Carbon tracks.
 """
 import argparse
 from bisect import bisect_right
+import hashlib
 import math
 import re
 import sys
@@ -21,6 +23,18 @@ import private_c1load
 COAST_PAIR_SHA256 = {
     'L5RA.BUN': '1dff6d0bf0da21c468e746f9d590a699faee83d827e43389ccc19978855b77e0',
     'STREAML5RA.BUN': 'aa2e88e2180a1f614baf71e774b2128b583601f9b94e23c8daba4a4e2636d6fb',
+}
+INDEXED_COAST_PAIR_SHA256 = {
+    'L5RA.BUN': 'f88e3fa166a30a17821c205d1d9d36327a6f64f1c68f8d66ade3efb70e21de5e',
+    'STREAML5RA.BUN': '17b4d934ca5bd5bf6c02ed519c60e2d97f0cb080cdb1e9da4bb50b1f8e8ee7fe',
+}
+GROUPED_COAST_PAIR_SHA256 = {
+    **INDEXED_COAST_PAIR_SHA256,
+    'STREAML5RA.BUN': '44b9b6ac422b9edc5d8b2a1550c0abcd4fafc0108ffd78490089eff4407774fa',
+}
+FIXED_COAST_PAIR_SHA256 = {
+    'L5RA.BUN': 'dc10d85b87f9cd543a60d826fe52b0d600ba4069a6560008ae0cfeed8bdd2e4e',
+    'STREAML5RA.BUN': '08b1090edf79e70836be7cbd839760d0ca8b87b96210052e660661c048cf2e91',
 }
 # Physics XZ of road nodes 1014 and 5387 in the pinned coast pair. The first
 # deck node lies 8 m beyond 1014. Rockport ties into 5387 at the asphalt cut.
@@ -137,6 +151,55 @@ def crossing(ticks, source, destination):
     return None
 
 
+def palmont_follow(ticks, vehicles, pursuits, direction):
+    """Return each cop's first adjacent census pair across the Palmont cut."""
+    sign = 1 if direction == 'forward' else -1
+
+    def across(a, b):
+        before_s, before_lateral = station(a)
+        s, lateral = station(b)
+        if not sign * (before_s - PALMONT_CUT) <= 0 < sign * (s - PALMONT_CUT):
+            return False
+        fraction = (PALMONT_CUT - before_s) / (s - before_s)
+        height = a[1] + fraction * (b[1] - a[1])
+        return (0 < height < 45 and
+                abs(before_lateral + fraction * (lateral - before_lateral)) <= DECK_HALF_WIDTH)
+
+    player_crossed = next((b['frame'] for a, b in zip(ticks, ticks[1:])
+                           if a['wheels'] and b['wheels']
+                           and math.dist(a['position'], b['position']) <= 40
+                           and across(a['position'], b['position'])), None)
+    if player_crossed is None:
+        return {}
+    frame_ids = [tick['frame'] for tick in ticks]
+    pursuit_frames = [row[0] for row in pursuits]
+    previous = {}
+    witnesses = {}
+    for frame, _, cops in vehicles:
+        tick = bisect_right(frame_ids, frame) - 1
+        pursuit = bisect_right(pursuit_frames, frame) - 1
+        current = {}
+        if tick >= 0 and pursuit >= 0:
+            _, pursuit_id, live, count = pursuits[pursuit]
+            if live and count == 1 and pursuit_id != '00000000':
+                player_s, _ = station(ticks[tick]['position'])
+                for cop in cops:
+                    if not cop['chased'] or not near_mouth(cop['position'], 'palmont'):
+                        continue
+                    cop_id = cop['id']
+                    position = cop['position']
+                    current[cop_id] = frame, position, pursuit_id
+                    if cop_id not in previous or cop_id in witnesses:
+                        continue
+                    before_frame, before_position, before_pursuit = previous[cop_id]
+                    if (before_frame >= player_crossed and before_pursuit == pursuit_id
+                            and sign * (player_s - station(position)[0]) > 0
+                            and across(before_position, position)):
+                        witnesses[cop_id] = before_frame, frame
+        previous = current
+    return witnesses
+
+
 def check(lines, city, direction, tracks=None):
     source, destination = DIRECTIONS[direction]
     ticks, vehicles, pursuits, opened = evidence(lines)
@@ -228,7 +291,19 @@ def zone_city(tracks):
     if not all((directory / name).is_file() for directory in (retail.parent, tracks)
                for name in COAST_PAIR_SHA256):
         return None
-    private_c1load.verify_pair(tracks, COAST_PAIR_SHA256)
+    index = hashlib.sha256((tracks / 'L5RA.BUN').read_bytes()).hexdigest()
+    if index == private_c1load.COMBINED_PAIR_SHA256['L5RA.BUN']:
+        private_c1load.verify_pair(tracks, private_c1load.COMBINED_PAIR_SHA256)
+    elif index == FIXED_COAST_PAIR_SHA256['L5RA.BUN']:
+        private_c1load.verify_pair(tracks, FIXED_COAST_PAIR_SHA256)
+    elif index == INDEXED_COAST_PAIR_SHA256['L5RA.BUN']:
+        # The group-number repair changes the stream while preserving the index.
+        try:
+            private_c1load.verify_pair(tracks, GROUPED_COAST_PAIR_SHA256)
+        except ValueError:
+            private_c1load.verify_pair(tracks, INDEXED_COAST_PAIR_SHA256)
+    else:
+        private_c1load.verify_pair(tracks, COAST_PAIR_SHA256)
     pair = private_rockdrive.index_rows(tracks / 'L5RA.BUN')
     palmont = {b.number for b in private_rockdrive.index_rows(retail).boundaries}
 
@@ -242,17 +317,31 @@ def zone_city(tracks):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tracks', type=Path, required=True, help='coast pair TRACKS directory')
-    parser.add_argument('--forward', type=Path, required=True, help='Palmont to Rockport events.log')
-    parser.add_argument('--reverse', type=Path, required=True, help='Rockport to Palmont events.log')
+    parser.add_argument('--forward', type=Path, help='Palmont to Rockport events.log')
+    parser.add_argument('--reverse', type=Path, help='Rockport to Palmont events.log')
+    parser.add_argument('--palmont-follow', action='store_true',
+                        help='require the same chasing cop across the Palmont cut in the supplied drive')
     args = parser.parse_args(argv)
+    drives = [('forward', args.forward), ('reverse', args.reverse)]
+    drives = [(direction, log) for direction, log in drives if log is not None]
+    if len(drives) != (1 if args.palmont_follow else 2):
+        parser.error('--palmont-follow takes one drive; the C4 check takes both')
     try:
         city = zone_city(args.tracks)
         if city is None:
             print('SKIP: private_c4_check needs the coast pair and retail Carbon tracks')
             return 3
         total = 0
-        for direction, log in (('forward', args.forward), ('reverse', args.reverse)):
+        for direction, log in drives:
             with log.open() as lines:
+                if args.palmont_follow:
+                    ticks, vehicles, pursuits, opened = evidence(lines)
+                    if any((name, (args.tracks / name).resolve()) not in opened for name in COAST_PAIR_SHA256):
+                        raise ValueError('missing coast pair opens')
+                    witnesses = palmont_follow(ticks, vehicles, pursuits, direction)
+                    result = ' '.join(f'{cop}=f{first}->f{last}' for cop, (first, last) in witnesses.items())
+                    print(f'PALMONT FOLLOW {"PASS" if witnesses else "FAIL"} cops={len(witnesses)} {result}'.rstrip())
+                    return 0 if witnesses else 1
                 passed, result = check(lines, city, direction, args.tracks)
             print(result)
             total += passed

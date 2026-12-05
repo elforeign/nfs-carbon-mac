@@ -212,7 +212,8 @@ static uint32_t stack;
 static int tagged;
 #define CARBON_WORLDREFLECT 0
 static float carbon_compat_day(void) { return 0; }
-static struct { float weight; DaynightRecord record; } carbon_dn_clock = {.weight=1};
+static struct { int ready, blended; struct {float night;} sample; float weight; DaynightRecord record; } carbon_dn_clock = {.weight=1};
+static int carbon_dn_on(void) { const char *s=getenv("NFS_DAYNIGHT"); return s && !strcmp(s,"on"); }
 static float carbon_dn_float(uint32_t a) { float f; memcpy(&f,G+a,4); return f; }
 uint32_t call_guest(Cpu *c,uint32_t fn,int n,const uint32_t *args) {
     assert(n==4 && args[0]==0x2000);
@@ -352,7 +353,9 @@ def main(effects=HERE/'out/carbon/effects', carbon=None):
         print('SKIP: native Palmont road input absent'); return 3
     (out/'shader.mm').write_text(SHADER)
     draw_source = (private/'carbon_daynight.h').read_text()
-    native = NATIVE.replace('/* DRAW_FIXTURE */', 'static int carbon_reflect_draw(Cpu *c,void (*original)(Cpu *))'+body(draw_source,'carbon_reflect_draw'))
+    native = NATIVE.replace('/* DRAW_FIXTURE */',
+        'static int carbon_dn_link_pavement(Cpu*c,uint32_t mesh,uint32_t device,uint32_t vt,float params[10][4],float beam[2][4])'+body(draw_source,'carbon_dn_link_pavement')+
+        'static int carbon_reflect_draw(Cpu *c,void (*original)(Cpu *))'+body(draw_source,'carbon_reflect_draw'))
     (out/'native.c').write_text(native)
     (out/'submit.inc').write_bytes((private/'game_compat_shader_submit.h').read_bytes())
     (out/'carbon_daynight_shader.h').write_bytes((private/'carbon_daynight_shader.h').read_bytes())

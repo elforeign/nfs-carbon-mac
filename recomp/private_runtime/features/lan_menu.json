@@ -57,17 +57,17 @@
   "bindings": {
     "carbon_lan.h": {
       "source": "carbon_lan.h",
-      "sha256": "7e67577cf5ce6b3a4d03c202c2ab4046bf8b9d75f2ce934c096799f88f6bed08",
+      "sha256": "0dc13f9a3b5734cc91b3a5147c54f7c1cd131d4ec76fe0e4aa326c2d39a61bbb",
       "functions": {}
     },
     "carbon_lan_discovery.c": {
       "source": "carbon_lan_discovery.c",
-      "sha256": "1b57034b79710560d0f9d1be6cc66a64413c9b6c785881256b86d9bf5576b97f",
+      "sha256": "5fa1fc196ade7cb38fb2d98f35eb12ff0f76e11d309e909b30370b67af7f3f67",
       "functions": {}
     },
     "carbon_lan_menu.c": {
       "source": "carbon_lan_menu.c",
-      "sha256": "ef4c111e7ba576cab89b45f8fdab21038f73d5e62434ec0f0b4a599315965261",
+      "sha256": "6128c22564c5440ea98971b5a5928381fcab97d555325772f0580c49eb66742d",
       "functions": {
         "clm_visible": {
           "read": [

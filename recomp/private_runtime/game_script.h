@@ -19,17 +19,22 @@ static void script_seq(const char *spec, uint64_t real_frame, uint64_t draws) {
     if(sequence_failed)return;
     static uint64_t step_start = 0, last_draws = ~0ull, same_since = 0, release_at = 0;
     static char held[16];
-    // script clock: 1/60 s ticks of wall time; in a race with NFS_LOCKSTEP one tick of the sim rate per frame, so a slow
-    // frame can't shorten a step (pacing.c)
+    // script clock: 1/60 s ticks of wall time; with NFS_LOCKSTEP a pass that posted a lockstep race step counts that
+    // step instead (carbon_simrate.c), so a hold of N lasts N/60 s of simulation at any step rate
+    int carbon_lockstep_clock(uint64_t *ticks, int *running);
     static uint64_t wall_ns, prev_ns;
-    uint64_t now_ns = host_ticks();
+    uint64_t now_ns = host_ticks(), lock_ticks;
+    int lock_running, lock_hz = carbon_lockstep_clock(&lock_ticks, &lock_running);
     if (!prev_ns) prev_ns = now_ns;
-    wall_ns += now_ns - prev_ns;
+    if (!lock_running) wall_ns += now_ns - prev_ns;
     prev_ns = now_ns;
-    uint64_t frame = 1 + wall_ns * 60 / 1000000000ull;
+    uint64_t frame = 1 + wall_ns * 60 / 1000000000ull + (lock_hz ? lock_ticks * 60 / (uint64_t)lock_hz : 0);
     if (release_at && frame >= release_at) {
         float diag_car_speed(void);
-        if (!strcmp(held, "pad")) { script_pad = script_raw = 0; script_axis[0] = 0; if (diag_on) diag_event("scripted pad up"); }
+        if (!strcmp(held, "pad")) {
+            script_pad = script_raw = 0; script_axis[0] = 0; if (diag_on) diag_event("scripted pad up");
+            if (diag_on && lock_hz) diag_event("lockstep input up at tick %llu", (unsigned long long)lock_ticks);
+        }
         else if (!strcmp(held, "pad2")) { script_pad2 = script_raw2 = 0; script_axis2[0] = 0; }
         else if (!strcmp(held, "triggers")) {
             script_trigger_pair = 0; script_lt = script_rt = 0; ++script_trigger_step;
@@ -193,6 +198,16 @@ static void script_seq(const char *spec, uint64_t real_frame, uint64_t draws) {
         float diag_car_speed(void);
         if (diag_on) diag_event("scripted %s down", tok);
         ++step; step_start = 0;
+    } else if (!strncmp(tok, "lanwait:", 8)) {
+        int carbon_lan_menu_script_ready(const char *);
+        if (carbon_lan_menu_script_ready(tok + 8)) {
+            diag_event("script: %s reached", tok);
+            ++step; step_start = 0;
+        } else if (frame - step_start >= 5400) {
+            sequence_failed = 1;
+            if (diag_on) diag_event("script: %s timeout; input stopped", tok);
+            [NSApp terminate:nil];
+        }
     } else if (!strncmp(tok, "splitwait:", 10)) {
         int carbon_autodrive_split_ready(const char *);
         if (carbon_autodrive_split_ready(tok + 10)) {
@@ -218,13 +233,20 @@ static void script_seq(const char *spec, uint64_t real_frame, uint64_t draws) {
         fprintf(stderr, "boot: scripted %s at frame %llu\n", tok, (unsigned long long)real_frame);
         float diag_car_speed(void);
         if (diag_on) diag_event("scripted %s down", tok);   // gate.sh's pad smoke check
+        if (diag_on && lock_hz) diag_event("lockstep input %s at tick %llu", tok, (unsigned long long)lock_ticks);
         void diag_scripted_key(uint64_t frame);
         diag_scripted_key(real_frame);
         ++step; step_start = 0;
-    } else if (!strncmp(tok, "sim:", 4)) {
-        fprintf(stderr, "private input: unsupported MW script step %s\n", tok);
-        if (diag_on) diag_event("private input: unsupported MW script step %s", tok);
-        exit(2);
+    } else if (!strncmp(tok, "sim:", 4)) {   // sim:S waits for S seconds of lockstep race steps
+        if (!lock_hz) {
+            fprintf(stderr, "private input: script step %s needs NFS_LOCKSTEP=1\n", tok);
+            if (diag_on) diag_event("private input: script step %s needs NFS_LOCKSTEP=1", tok);
+            exit(2);
+        }
+        if ((double)lock_ticks >= atof(tok + 4) * lock_hz) {
+            if (diag_on) diag_event("script: %s reached at lockstep tick %llu", tok, (unsigned long long)lock_ticks);
+            ++step; step_start = 0;
+        }
     } else if (!strncmp(tok, "padtype:", 8)) {   // BOOT_PAD=sim's identity from now on (a controller-type change)
         sim_kind = kind_of_word(tok + 8);
         if (diag_on) diag_event("script: %s", tok);

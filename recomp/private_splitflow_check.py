@@ -11,7 +11,6 @@
 
 
 
-
 """
 import argparse
 import json
@@ -27,13 +26,15 @@ def settings():
              'pkg:FeQuickRaceOptions.fng,RIGHT,wait:60,RIGHT,wait:120,RETURN,wait:300,'
              'pkg:FeCarSelect.fng,RETURN,wait:240,RETURN,wait:240,RETURN,wait:240,'
              'pkg:FePressStart.fng,pad2:128:30,wait:120,pkg:FeCarSelect.fng,'
+             'wait:120,pad2:2:30,wait:120,pkg:FePressStart.fng:RETURN,'
+             'wait:120,pad2:128:30,wait:120,pkg:FeCarSelect.fng,'
              'pad2:1:30,wait:240,pad2:1:30,wait:240,pad2:1:30,wait:240,wait:600,C,splitwait:finished')
     solo = ('pkg:FePostRaceResults.fng,shot,pkg:FeWorldMapQuickList.fng:RETURN,'
             'pkg:FeQuickRaceOptions.fng:RETURN,wait:180,shot,'
             'pkg:FeCarSelect.fng:RETURN,wait:240,RETURN,wait:240,RETURN,wait:240,RETURN,wait:240,'
             'splitwait:solo,shot,wait:600')
     return {'image': 'carbon', 'label': 'cpad2-splitflow-acceptance', 'seconds': 300,
-            'settings': ['BOOT_SEED=carbon', 'BOOT_PAD=sim:xbox', 'BOOT_PAD2=sim', 'NFS_PADS=2',
+            'settings': ['BOOT_SEED=carbon', 'BOOT_PAD=sim:xbox', 'BOOT_PAD2=sim:xbox', 'NFS_PADS=2',
                          'NFS_CARBON_RES=1280x720', 'NFS_CARBON_FE_PROBE=1', 'NFS_CARBON_SKIP_MOVIES=1',
                          'BOOT_AUTODRIVE=1', 'BOOT_KEYS_STRICT=1', 'BOOT_DIAG_SHOT_EVERY=12000',
                          'BOOT_DIAG_SIMSHOTS=30,35,45', 'BOOT_REG=FirstTime=0,g_PerformanceLevel=5,g_FSAALevel=1,'
@@ -48,6 +49,17 @@ def snapshots(path):
     phase, racing = 0, False
     with Path(path).open(errors='replace') as stream:
         for line, raw in enumerate(stream, 1):
+            if phase == 0 and 'fe-probe: flow=3 ' in raw:
+                # Quick Race manager and the package that currently owns FE input.
+                qr = re.search(r'\bvt=009F8428 state=(\d+) start=-?\d+ prev=(\d+)\b', raw)
+                package = re.search(r"\bpkg\d+='([^']+)'\*", raw)
+                if qr and package:
+                    if current is not None:
+                        yield current
+                        current = None
+                    yield {'line': line, 'phase': 0, 'players': {}, 'state': {
+                        'flow': '3', 'qr_state': qr[1], 'qr_prev': qr[2], 'package': package[1]}}
+                continue
             if 'carbon splitflow:' not in raw:
                 continue
             fields = dict(re.findall(r'(\w+)=([^\s]+)', raw))
@@ -74,7 +86,7 @@ def check(path, emit=print):
     rows = list(snapshots(path)) if path.is_file() else []
     passed = 0
     cursor = 0
-    stages = ('split-ownership', 'p1-moving', 'p2-moving', 'p1-finished',
+    stages = ('p2-join', 'p2-cancel', 'p2-rejoin', 'split-ownership', 'p1-moving', 'p2-moving', 'p1-finished',
               'p2-finished', 'results', 'cleanup', 'single-player-moving')
 
     def nonzero(value):
@@ -93,18 +105,28 @@ def check(path, emit=print):
         except ValueError:
             return False
 
-    def seek(predicate):
+    def seek(predicate, count=True):
         nonlocal cursor, passed
         for i in range(cursor, len(rows)):
             if predicate(rows[i]):
                 cursor = i + 1
-                emit(f'PASS {stages[passed]} line={rows[i]["line"]}')
-                passed += 1
+                if count:
+                    emit(f'PASS {stages[passed]} line={rows[i]["line"]}')
+                    passed += 1
                 return rows[i]
         raise LookupError
 
     try:
-        split = seek(lambda r: state(r, flow=6, state=3, mode=1, locals=2, views=2)
+        # The native join assigns P2 before opening state 11. Back releases
+        # P2 and returns to the wingman list (9) before P1 reopens the prompt.
+        def p2_car_list(r):
+            return state(r, qr_state=11, qr_prev=10, package='FeCarSelect.fng')
+
+        seek(p2_car_list)
+        seek(lambda r: state(r, qr_state=9, qr_prev=11, package='FeQuickRaceWingman.fng'))
+        seek(lambda r: state(r, qr_state=10, qr_prev=9, package='FePressStart.fng'), count=False)
+        seek(p2_car_list)
+        split = seek(lambda r: r['phase'] == 1 and state(r, flow=6, state=3, mode=1, locals=2, views=2)
                      and player(r, 1, done=0) and player(r, 2, done=0)
                      and r['players']['1']['sim'] != r['players']['2']['sim']
                      and r['players']['1']['racer'] != r['players']['2']['racer']
@@ -137,9 +159,9 @@ def check(path, emit=print):
              and 0 < int(r['state'].get('handles', '0')) <= handles
              and player(r, 1, moving=True) and '2' not in r['players'])
     except (LookupError, KeyError, ValueError):
-        emit(f'FAIL {stages[passed]} {passed}/8')
+        emit(f'FAIL {stages[passed]} {passed}/{len(stages)}')
         return False
-    emit('CARBON SPLITFLOW PASS 8/8')
+    emit(f'CARBON SPLITFLOW PASS {len(stages)}/{len(stages)}')
     return True
 
 

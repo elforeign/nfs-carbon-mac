@@ -1,10 +1,10 @@
 """Carbon pkg steps through the generated native runtime and synthetic guest bytes.
 
-Good: 12 cases / 0 failures (control transfer: 851). Broken first-loaded
+Good: 13 cases / 0 failures (control transfer: 851). Broken first-loaded
 reader: fails check 428 / exit 1. Real parser, fake wall clock, no game/window/GPU.
 Strict/non-strict 1800-tick limits, prefix/case, retry/release, null manager,
 control transfer and dialog precedence run in fresh processes. Absent build: 3.
-Split waits send zero keys through timeout; omitting the barrier sends one and fails.
+Split and LAN waits send zero keys through timeout. Omitting either barrier fails.
 Diagnostic fixtures check each key's own tick, copied native UTF-16 labels
 after pending storage is freed, dialog replacement, unchanged guest bytes at
 key sampling and silence when disabled. Missing-key/wrong-source producers
@@ -41,6 +41,7 @@ void private_script_event(const char *format, ...) {
  if(strstr(line,"script step ")&&strstr(line," done after "))++done;
  if(strstr(line,"script: package timeout want="))++timeouts;
  if(strstr(line,"script: splitwait:")&&strstr(line," timeout; input stopped"))++timeouts;
+ if(strstr(line,"script: lanwait:")&&strstr(line," timeout; input stopped"))++timeouts;
  puts(line);
 }
 static void tick(Cpu *c,unsigned n) {
@@ -114,6 +115,10 @@ int main(int argc,char **argv) {
   packages();tick(&c,1800);CHECK(done==0&&downs==0&&timeouts==0);
   tick(&c,1);CHECK(done==0&&downs==0&&timeouts==1);
   tick(&c,50);CHECK(done==0&&downs==0&&timeouts==1);
+ } else if(!strcmp(argv[1],"lanwait")) {
+  packages();tick(&c,5400);CHECK(done==0&&downs==0&&timeouts==0);
+  tick(&c,1);CHECK(done==0&&downs==0&&timeouts==1);
+  tick(&c,50);CHECK(done==0&&downs==0&&timeouts==1);
  } else if(!strcmp(argv[1],"strict")||!strcmp(argv[1],"nonstrict")) {
   packages();tick(&c,1800);CHECK(done==0&&timeouts==0);
   tick(&c,1);
@@ -156,7 +161,14 @@ def main():
     out = ignored_output(root / 'script_test')
     original_selected = fixture.selected_source
     fixture.HARNESS = HARNESS
-    for mutant in ('good', 'first_loaded', 'no_key_witness', 'wrong_dialog_label', 'no_split_wait'):
+    fixture_cases = {
+        'good': ('control', 'retry', 'strict', 'nonstrict', 'null', 'order', 'cycle',
+                 'witness', 'replacement', 'frame_witness', 'quiet', 'lanwait', 'splitwait'),
+        'first_loaded': ('control',), 'no_key_witness': ('witness',),
+        'wrong_dialog_label': ('witness',), 'no_lan_wait': ('lanwait',),
+        'no_split_wait': ('splitwait',),
+    }
+    for mutant, cases in fixture_cases.items():
         def selected(path):
             source = original_selected(path)
             if path.name == 'user32.m':
@@ -172,19 +184,21 @@ def main():
                 if mutant == 'no_key_witness':
                     assert 'if (diag_on) carbon_script_key_witness();' in source
                     source = source.replace('if (diag_on) carbon_script_key_witness();', '')
-                if mutant == 'no_split_wait':
-                    assert '!strncmp(tok, "splitwait:", 10)' in source
-                    source = source.replace('!strncmp(tok, "splitwait:", 10)', '0')
+                if mutant in ('no_lan_wait', 'no_split_wait'):
+                    token = 'lanwait:' if mutant == 'no_lan_wait' else 'splitwait:'
+                    condition = f'!strncmp(tok, "{token}", {len(token)})'
+                    assert condition in source
+                    source = source.replace(condition, '0')
             return source
         fixture.selected_source = selected
         folder = out / mutant; folder.mkdir(exist_ok=True)
         binary = fixture.build(root, folder, 'good')
-        cases = ('control', 'retry', 'strict', 'nonstrict', 'null', 'order', 'cycle', 'witness', 'replacement', 'frame_witness', 'quiet', 'splitwait') if mutant == 'good' else ('control',) if mutant == 'first_loaded' else ('splitwait',) if mutant == 'no_split_wait' else ('witness',)
         for case in cases:
             want = {'null': 'FeDialog', 'order': 'FeDialog', 'cycle': 'FeMainMenu_Sub', 'witness': 'FeDialog', 'replacement': 'FeDialog', 'quiet': 'FeDialog'}.get(case, 'fEmAiNmEnU.fnG' if case in ('control', 'retry') else 'NeverAppears')
             spec = 'seq:pkg:' + want + (':RETURN' if case == 'retry' else '') + ',RETURN'
             if case == 'frame_witness': spec = '2:RETURN'
             if case == 'splitwait': spec = 'seq:splitwait:unknown,RETURN'
+            if case == 'lanwait': spec = 'seq:lanwait:joined,RETURN'
             env = dict(os.environ, BOOT_HEADLESS='1', BOOT_KEYS=spec, BOOT_KEYS_STRICT='0' if case == 'nonstrict' else '1', BOOT_USERDATA=str(folder / 'userdata'), NFS_AUDIO='null', NFS_RUMBLE='off')
             run = subprocess.run([str(binary), case], env=env, capture_output=True, text=True, timeout=30)
             (folder / (case + '.log')).write_text(run.stdout + run.stderr)

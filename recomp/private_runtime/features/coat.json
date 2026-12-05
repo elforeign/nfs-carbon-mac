@@ -20,7 +20,7 @@
   "bindings": {
     "carbon_coat.c": {
       "source": "carbon_coat.h",
-      "sha256": "a7a782af6cab427bab01543860feb3828515c7de4e5fa3722837eebb5a252bdb",
+      "sha256": "f51da03b92b96caf0599835eb086bf8776fdd085990a1080725021401f912373",
       "functions": {}
     }
   },

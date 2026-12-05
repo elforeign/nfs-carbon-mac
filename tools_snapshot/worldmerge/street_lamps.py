@@ -11,13 +11,14 @@ import shutil
 import struct
 import sys
 
+import numpy as np
+
 from formats import Chunk, chunks, require, u32
 from merge import load_index, read_section
 from convert import aligned_payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import daynight_inventory as inventory
-import daynight_lamps as geometry
 
 SOLIDS, SOLID, HEADER, MARKERS = 0x80134000, 0x80134010, 0x134011, 0x13401a
 BULBS = ('bright', 'storelit', 'obj_light_', 'obj_lightglobe_', 'obj_lgt_')
@@ -119,6 +120,70 @@ def tunnel_pack(base, source_lights, shift):
     return Chunk(inventory.LIGHT_PACK, bytes(pack.data), base).encode()
 
 
+def mesh_draws(solid, later):
+    """Read classified world declarations, retaining each named draw's XYZ."""
+    parts = inventory.chunks(solid.payload, solid.offset + 8)
+    mesh = next(p for p in parts if p.kind == 0x80134100)
+    mp = inventory.chunks(mesh.payload, mesh.offset + 8)
+    one = lambda k: inventory.aligned_payload(next(p for p in mp if p.kind == k))
+    mh, rb = one(0x134900), one(0x134b02)
+    width, nv_at = (144, 64) if later else (104, 60)
+    require(len(mh) == (52 if later else 48) and len(rb) == inventory.u32(mh, 16) * width,
+            'lamp mesh/material layout')
+    names = [p.payload.split(b'\0', 1)[0].decode('ascii') for p in mp if p.kind == 0x134c02]
+    buffers = []
+    for p in mp:
+        if p.kind == 0x134b01:
+            pad = -(p.offset + 8) % (16 if later else 128)
+            require(p.payload[:pad] == b'\x11' * pad, 'lamp vertex alignment')
+            buffers.append(p.payload[pad:])
+    require(len(names) == len(rb) // width, 'lamp material names/count')
+    draws, group, used, previous = [], -1, 0, None
+    for i, name in enumerate(names):
+        r = rb[i * width:(i + 1) * width]
+        effect, count = inventory.u32(r, 48), inventory.u32(r, nv_at)
+        if effect != previous:
+            if group >= 0:
+                require(used * stride == len(buffers[group]), 'lamp vertex group coverage')
+            group, used, previous = group + 1, 0, effect
+        declarations = inventory.STRIDES if later else inventory.EFFECTS
+        require(effect in declarations and group < len(buffers), 'lamp vertex declaration/group')
+        stride = declarations[effect] if later else declarations[effect][0]
+        require(count > 0 and (used + count) * stride <= len(buffers[group]), 'lamp vertex count')
+        v = np.ndarray((count, 3), dtype='<f4', buffer=buffers[group],
+                       offset=used * stride, strides=(stride, 4)).astype(float)
+        require(np.isfinite(v).all(), 'nonfinite lamp vertices')
+        draws.append((name, v))
+        used += count
+    require(group + 1 == len(buffers) == inventory.u32(mh, 24) and
+            (not buffers or used * stride == len(buffers[-1])), 'lamp vertex groups/count')
+    return draws
+
+
+def head_candidates(draws):
+    """Two geometric recipes; neither moves vertices towards measured lights.
+
+    A luminous material's vertex bounds define its centre. Otherwise use the
+    outermost 25 cm of the upper half of the mesh, relative to the lower fifth's
+    median XY (the pole). This avoids counting a broad foot as the arm end.
+    """
+    if not draws:
+        return {}
+    vertices = np.concatenate([v for _, v in draws])
+    lo, hi = vertices.min(axis=0), vertices.max(axis=0)
+    base = np.median(vertices[vertices[:, 2] <= lo[2] + .2 * (hi[2] - lo[2]), :2], axis=0)
+    upper = vertices[vertices[:, 2] >= (lo[2] + hi[2]) / 2]
+    radius = np.linalg.norm(upper[:, :2] - base, axis=1)
+    tip = upper[radius >= radius.max() - .25]
+    result = {'mesh_arm_end': ((tip.min(axis=0) + tip.max(axis=0)) / 2).tolist()}
+    luminous = [v for name, v in draws if any(token in name.lower() for token in
+                ('bright', 'storelit', 'obj_light_', 'sfx_flare_light'))]
+    if luminous:
+        glass = np.concatenate(luminous)
+        result['mesh_lamp_glass'] = ((glass.min(axis=0) + glass.max(axis=0)) / 2).tolist()
+    return result
+
+
 def source_solids(root, wanted):
     _, stream, _ = load_index(root, 'L2RA')
     found = {}
@@ -131,7 +196,7 @@ def source_solids(root, wanted):
             h = aligned_payload(next(p for p in chunks(solid.payload, solid.offset+8) if p.kind == HEADER))
             key = u32(h, 16)
             if key in wanted:
-                value = (h, geometry.mesh_draws(solid, False))
+                value = (h, mesh_draws(solid, False))
                 if key in found:
                     require(found[key][0] == h, 'conflicting lamp solid')
                 found[key] = value
@@ -155,10 +220,10 @@ def specifications(root):
     for key, (header, draws) in source_solids(root, wanted).items():
         bulbs = [v for name, v in draws if any(t in name.lower() for t in BULBS)]
         if bulbs:
-            points = geometry.np.concatenate(bulbs)
+            points = np.concatenate(bulbs)
             anchor = (points.min(axis=0)+points.max(axis=0))/2
         else:
-            anchor = geometry.head_candidates(draws)['mesh_arm_end']
+            anchor = head_candidates(draws)['mesh_arm_end']
         pivot = struct.unpack_from('<3f', header, 112)
         result[key] = tuple(float(a)+p for a, p in zip(anchor, pivot))
     return result
@@ -326,7 +391,7 @@ def oracle(root):
             xyz = [(min(float(p[a]) for v in selected for p in v)+
                     max(float(p[a]) for v in selected for p in v))/2 for a in range(3)]
         else:
-            xyz = geometry.head_candidates(draws)['mesh_arm_end']
+            xyz = head_candidates(draws)['mesh_arm_end']
         expected[key] = tuple(float(x)+p for x, p in zip(xyz, struct.unpack_from('<3f', header, 112)))
     return expected, placements
 

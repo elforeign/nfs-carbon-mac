@@ -9,7 +9,7 @@
         "length": 16,
         "sha256": "a17997bd803ee90b574d347313aa13ad0fcd15f67358361168c1bc3fa576dee3"
       },
-      "provider": "carbon_facade_draw",
+      "provider": "carbon_gbuffer_draw",
       "job": "B2"
     }
   ]

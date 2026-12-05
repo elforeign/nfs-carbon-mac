@@ -94,6 +94,39 @@
       "generated_data": null,
       "required_providers": []
     },
+    "g4_acoustics.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_live.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_dry.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": [],
+      "role": "auxiliary; not linked by either game runtime"
+    },
+    "g4_capture.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": "mw",
+      "required_providers": []
+    },
     "auxlights.c": {
       "class": "mw",
       "kind": "unit",
@@ -784,6 +817,59 @@
       "generated_data": null,
       "required_providers": []
     },
+    "car_shadow.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "car_shadow.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "car_shadow_defer.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "car_shadow_msl.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "night_barrier.h": {
+      "class": "shared",
+      "kind": "include",
+      "targets": [
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "night_barrier.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "daynight.c": {
       "class": "mixed",
       "kind": "unit",
@@ -802,6 +888,25 @@
       "targets": [
         "private"
       ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "daynight_shadows.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "daynight_shadows.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
       "constructors": "forbidden",
       "generated_data": null,
       "required_providers": []
@@ -903,6 +1008,14 @@
       "generated_data": null,
       "required_providers": []
     },
+    "diag_handling.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "dinput.c": {
       "class": "mixed",
       "kind": "unit",
@@ -992,6 +1105,17 @@
       "class": "mw",
       "kind": "unit",
       "targets": [
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "mw_lighting_menu.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
         "mw-public"
       ],
       "constructors": "forbidden",
@@ -1199,7 +1323,7 @@
       "required_providers": []
     },
     "huff.h": {
-      "class": "mw",
+      "class": "shared",
       "kind": "include",
       "targets": [],
       "constructors": "forbidden",
@@ -1247,7 +1371,7 @@
       "required_providers": []
     },
     "jdlz.h": {
-      "class": "mw",
+      "class": "shared",
       "kind": "include",
       "targets": [],
       "constructors": "forbidden",
@@ -1582,7 +1706,7 @@
       "required_providers": []
     },
     "pacewait.h": {
-      "class": "mw",
+      "class": "shared",
       "kind": "include",
       "targets": [],
       "constructors": "forbidden",
@@ -1972,6 +2096,14 @@
       "generated_data": null,
       "required_providers": []
     },
+    "pub_update_trust.h": {
+      "class": "shared",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "pub_update_write.h": {
       "class": "shared",
       "kind": "include",
@@ -2101,6 +2233,133 @@
       "generated_data": null,
       "required_providers": []
     },
+    "render_gbuffer.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "render_gbuffer.m": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_shadow.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_shadow.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_shadow_msl.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_sun.m": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_sun.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_sun_msl.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_opacity_msl.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_bounce.m": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_bounce.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_bounce_msl.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "rt_scene.m": {
       "class": "mixed",
       "kind": "unit",
@@ -2114,6 +2373,54 @@
       "required_providers": []
     },
     "rt_scene.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_world.m": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_vehicles.m": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_vehicles.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_world.h": {
       "class": "mixed",
       "kind": "include",
       "targets": [
@@ -2547,6 +2854,61 @@
       "required_providers": []
     },
     "splitworld.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_brake.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_busted.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_engineaudio.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_launch.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_tire.c": {
       "class": "mw",
       "kind": "unit",
       "targets": [
@@ -3151,6 +3513,30 @@
       "required_providers": [],
       "review": "Private expansion contains only the pure clock step; settings, registration and diagnostics remain image-specific."
     },
+    "lighting_mode.c": {
+      "class": "shared",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "lighting_mode.h": {
+      "class": "shared",
+      "kind": "include",
+      "targets": [
+        "mw-private",
+        "mw-public",
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "daynight_stream.m": {
       "class": "mw",
       "kind": "unit",
@@ -3171,6 +3557,17 @@
       "required_providers": []
     },
     "daynight_carlamps.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "traffic_headlights.c": {
       "class": "mw",
       "kind": "unit",
       "targets": [
@@ -3230,6 +3627,46 @@
       "generated_data": null,
       "required_providers": []
     },
+    "night_lamps.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": "mw",
+      "required_providers": []
+    },
+    "night_lamps.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "lamp_pools.h": {
+      "class": "shared",
+      "kind": "include",
+      "targets": [
+        "private"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "lamp_pools.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "headlights.m": {
       "class": "mw",
       "kind": "unit",
@@ -3261,6 +3698,25 @@
       "required_providers": []
     },
     "headlight_profile.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "autobeam.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "autobeam.h": {
       "class": "mw",
       "kind": "include",
       "targets": [],
@@ -3400,6 +3856,22 @@
       "generated_data": null,
       "required_providers": []
     },
+    "world_choice.m": {
+      "class": "shared",
+      "kind": "unit",
+      "targets": ["private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "world_choice.h": {
+      "class": "shared",
+      "kind": "include",
+      "targets": ["private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "blackbox_mw_cinematics.h": {
       "class": "mw",
       "kind": "include",
@@ -3413,6 +3885,7 @@
     "private": {
       "units": [
         "boot.c",
+        "world_choice.m",
         "app.m",
         "heap.c",
         "d3dx.c",
@@ -3428,6 +3901,11 @@
         "render_post.m",
         "render_thread.m",
         "rt_scene.m",
+        "rt_bounce.m",
+        "rt_sun.m",
+        "rt_vehicles.m",
+        "rt_world.m",
+        "render_gbuffer.m",
         "gpupass.m",
         "dsound.c",
         "audio_limiter.c",
@@ -3442,6 +3920,7 @@
         "overlay.m",
         "daynight.c",
         "daynight_clock.c",
+        "lighting_mode.c",
         "padlink.c",
         "rumble.m",
         "pub_update.m",

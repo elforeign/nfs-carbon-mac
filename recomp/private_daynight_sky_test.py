@@ -4,8 +4,10 @@ The native gradient is pinned independently. CPU and Metal comparisons cover
 height, cloud density, clear fraction and day/dusk/night; every output must
 match the previous native-city branch. Removing the day/night blend must fail.
 Native constant uploads are independent of overlay and dome key.
-Good: 2,383 checks / 0 failures, 432 Metal comparisons and 108 bit-identical
+Good: 2,399 checks / 0 failures, 432 Metal comparisons and 108 bit-identical
 protected Metal outputs; no-lerp control fails the first protected CPU output.
+Moving-disc shader matches literal relocation with native (.99,1,.92) tint;
+forcing the D65 tint outside D65 fails 4 outputs, max error .0263468027.
 Private inputs absent: 3. No game is launched.
 """
 from pathlib import Path
@@ -260,12 +262,13 @@ int main(int argc,char **argv) { @autoreleasepool {
         sm::Shader disc, relocated;
         if (disc_count!=count+10 || !sm::parse(disc_tokens,disc_count,disc)) return 2;
         SmResult result={};
-        if (sm_translate(disc_tokens,disc_count,&opt,&result) || result.float_max!=19) return 2;
+        if (sm_translate(disc_tokens,disc_count,&opt,&result) || result.float_max>19) return 2;
         sm_result_free(&result);
         free(disc_tokens);
         float constants[224][4] = {}; int integers[16][4]={}, booleans[16]={};
         constants[1][1]=1; constants[14][3]=1;
-        float centre[3]={16000,-43000,70000}, white[3]={.992098f,.992098f,.992098f};
+        float centre[3]={16000,-43000,70000}, white[3]={.99f,1.f,.92f};
+        if(lighting_mode_d65()) for(int k=0;k<3;++k) white[k]=.992098f;
         auto fixed=tokens;
         for (unsigned i=0;i<3;++i) {
             float opposite=-centre[i];
@@ -273,7 +276,7 @@ int main(int argc,char **argv) { @autoreleasepool {
             memcpy(&fixed[126+i],&opposite,4);
             memcpy(&fixed[144+i],white+i,4);
             constants[17][i]=centre[i];
-            constants[18][i]=white[i];
+            constants[18][i]=.992098f;
         }
         if (!sm::parse(fixed.data(),fixed.size(),relocated)) return 2;
         interp::Texture clouds, moon;
@@ -295,7 +298,7 @@ int main(int argc,char **argv) { @autoreleasepool {
             }
         }
         if (!(control>.01f)) return 2;
-        printf("SKY D65 relocated disc control gap=%.7f\n",control);
+        printf("SKY relocated disc D65=%d native-tint control gap=%.7f\n",lighting_mode_d65(),control);
     }
     printf("SKY SHADER checks=%u GPU=%u protected_GPU=%u failures=%u max_error=%.9g\n",checks,gpu_checks,protected_checks,failures,worst);
     sm_result_free(&result);free(prior_tokens);free(patched);return failures?1:0;
@@ -419,8 +422,21 @@ def fixtures(out, tokens):
         if name != 'no-lerp':
             print(name+' D65: '+run([binary, out/'tokens.bin'], 0 if name == 'good' else 1,
                                    env={**os.environ, 'NFS_WORLD_LIGHTING': 'neutral-d65'}))
+    # Mutation of the tint operand must fail the ordinary-profile relocation.
+    shader_header = (HERE/'private_runtime/carbon_daynight_shader.h').read_text()
+    broken_tint = shader_header.replace('if (!lighting_mode_d65()) setup[8] = 0xa0e4000bu;', 'if (0) setup[8] = 0xa0e4000bu;')
+    assert broken_tint != shader_header
+    (out/'carbon_daynight_shader.h').write_text(broken_tint)
+    (out/'variant.inc').write_text(variant)
+    binary = out/'shader-moon-tint'
+    run(['clang++', '-std=c++17', '-O1', '-fobjc-arc', '-I', shaders, '-I', ROOT/'runtime', '-I', out,
+         out/'shader.mm', shaders/'tests/sm_interp.cpp', shaders/'build/libsmtranslate.a',
+         '-framework', 'Foundation', '-framework', 'Metal', '-o', binary])
+    print('D65 tint outside D65 control: '+run([binary, out/'tokens.bin'], 1))
+    (out/'carbon_daynight_shader.h').write_text(shader_header)
     env = dict(os.environ)
     env['NFS_DAYNIGHT'] = 'off'
+    env['NFS_CARBON_MOON_ORBIT'] = 'off'  # this fixture covers the fixed-disc sky; private_daynight_test covers the orbit
     env.pop('NFS_WORLD_LIGHTING', None)
     for name, text in [('good', source), ('fog-night-ignored', source.replace('haze+n*(native-haze)', 'haze+0*(native-haze)').replace('fog && tod && n < 1', 'fog && tod'))]:
         assert name == 'good' or text != source

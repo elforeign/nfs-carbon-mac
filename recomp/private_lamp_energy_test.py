@@ -82,6 +82,7 @@ static int live(std::map<uint64_t,Program> &original) {
             unsigned value=(step&1)?!start:start;
             setenv("NFS_CARBON_COAT",row==1&&!value?"0":"1",1);
             setenv("NFS_CARBON_REFLECT_HDR",row==0&&!value?"0":"1",1);
+            carbon_coat_refresh_cache();
             ShaderEntry *e=get_shader_variant(&ps,&options,0);
             Program p;p.tokens=e->compiled_tokens;if(!sm::parse(p.tokens.data(),p.tokens.size(),p.shader))return 2;
             float out[4],base[4];if(!shade(p,1,1-1/64.f,out)||!shade(p,1,0,base))return 2;

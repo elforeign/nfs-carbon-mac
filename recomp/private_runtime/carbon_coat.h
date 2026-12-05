@@ -438,21 +438,28 @@ static unsigned carbon_coat_family(uint64_t hash) {
         default: return 0;
     }
 }
-uint32_t carbon_coat_cache_variant(uint64_t hash, uint32_t variant) {
-    unsigned family=carbon_coat_family(hash), state;
-    if (!family) return variant;
+static uint32_t carbon_coat_paint_tag, carbon_coat_lamp_tag;
+static int carbon_coat_tags_ready;
+
+/* Live settings and catalogue warmup refresh the lookup keys after writing
+ * the switches, on the same thread that selects and compiles the shaders. */
+void carbon_coat_refresh_cache(void) {
     const char *coat=getenv("NFS_CARBON_COAT");
+    const char *materials=getenv("NFS_CARBON_MATERIALS");
+    const char *hdr=getenv("NFS_CARBON_REFLECT_HDR");
     int on=!(coat && !strcmp(coat,"0"));
-    if (family==1) {
-        const char *materials=getenv("NFS_CARBON_MATERIALS");
-        state=on ? 1u+2u*!(materials && !strcmp(materials,"0")) : 0u;
-        if (state==3) return variant;
-    } else {
-        const char *hdr=getenv("NFS_CARBON_REFLECT_HDR");
-        state=on && (!hdr || !strcmp(hdr,"1") || !strcmp(hdr,"ldr"));
-        if (state==1) return variant;
-    }
-    return variant | ((state+1u)<<24);
+    unsigned paint=on ? 1u+2u*!(materials && !strcmp(materials,"0")) : 0u;
+    int lamp=on && (!hdr || !strcmp(hdr,"1") || !strcmp(hdr,"ldr"));
+    carbon_coat_paint_tag=paint==3 ? 0 : (paint+1u)<<24;
+    carbon_coat_lamp_tag=lamp ? 0 : 1u<<24;
+    carbon_coat_tags_ready=1;
+}
+
+uint32_t carbon_coat_cache_variant(uint64_t hash, uint32_t variant) {
+    unsigned family=carbon_coat_family(hash);
+    if (!family) return variant;
+    if (!carbon_coat_tags_ready) carbon_coat_refresh_cache();
+    return variant | (family==1 ? carbon_coat_paint_tag : carbon_coat_lamp_tag);
 }
 
 /* A recipe stores the default shader identity. Remember its untagged input so

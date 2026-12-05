@@ -5,9 +5,11 @@ under the ignored image output. This never launches the binary or writes the
 source runtime. MW engine hooks are namespaced and unavailable hooks fail closed.
 """
 import argparse
-from datetime import datetime
-import hashlib
+from collections import Counter
 import concurrent.futures
+from datetime import datetime
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,8 +30,9 @@ MW_IMAGE_RANGES = ((0x401000, 0x890000), (0x890000, 0x8EA000), (0x8EA000, 0x9C6E
 sys.path.insert(0, str(HERE))
 from build_private import ignored_output
 sys.path.insert(0, str(HERE / "private_runtime"))
-from quarantine import quarantine, checked_engine_initializers
-from layers import audit_preparations, verify_staged, load_manifest, stage_sources, stage_disabled, disabled_exports, check_disabled_boundary, audit_unit, check_audits
+from quarantine import checked_engine_initializers
+from layers import audit_preparations, verify_staged, load_manifest, stage_sources, disabled_exports, check_disabled_boundary, check_audits
+from unit_cache import RuntimeObjects
 import recomp
 from private_render import verify_renderer
 from private_media import verify_media
@@ -103,6 +106,12 @@ def audit_guest_identities(out, binary):
     return len(rows)
 
 
+def write_if_changed(path, text):
+    data = text.encode()
+    if not path.is_file() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
 def prepare(out, tables):
     dst = out / 'runtime'
     dst.mkdir(exist_ok=True)
@@ -110,16 +119,22 @@ def prepare(out, tables):
     audit_preparations()
     manifest = load_manifest(image_sha256=image['sha256'])
     # Selected production sources are copied byte-for-byte; auditing never edits them.
-    for path in (ROOT / 'runtime').iterdir():
-        if path.suffix in ('.c', '.m', '.mm', '.h', '.cpp', '.inc'):
-            shutil.copy2(path, dst / path.name)
+    suffixes = ('.c', '.m', '.mm', '.h', '.cpp', '.inc')
+    originals = [path for path in (ROOT / 'runtime').iterdir() if path.suffix in suffixes]
+    staged = ({path.name for path in originals} | manifest['targets']['private']['staged_sources'].keys() |
+              {'private_world_config.h', 'game_image.h', 'imports.c', 'disabled_providers.m'})
+    for path in dst.iterdir():
+        if path.suffix in suffixes and path.name not in staged:
+            path.unlink()
+    for path in originals:
+        shutil.copy2(path, dst / path.name)
     stage_sources(dst, manifest)
     config = out / 'world_config.h'
-    (dst / 'private_world_config.h').write_text(config.read_text() if config.is_file() else
+    write_if_changed(dst / 'private_world_config.h', config.read_text() if config.is_file() else
         '#define PRIVATE_WORLD_CONFIGURED 0\n#define WORLD_TRACK_GLOBAL 0u\n#define WORLD_DESCRIPTOR_GLOBAL 0u\n'
         '#define WORLD_TRACK_OFFSET 0u\n#define WORLD_SECTION 0u\n'
         'static const float world_eye[3]={0,0,1},world_target[3]={0,1,0};\n')
-    (dst / 'game_image.h').write_text(
+    write_if_changed(dst / 'game_image.h',
         '#pragma once\n#define GAME_EXECUTABLE ' + json.dumps(Path(image['exe']).name) + '\n' +
         '#define PRIVATE_CARBON_SKIPFE ' + str(int(image['sha256'] == CARBON_SKIPFE_SHA256)) + '\n')
     if (dst / 'gen').exists():
@@ -168,13 +183,23 @@ def main():
     ap.add_argument('--tables',required=True)
     ap.add_argument('--jobs',type=int,default=6)
     ap.add_argument('--hook-registry',type=Path,help='same feature manifests used for archive generation')
+    ap.add_argument('--reuse-objects-from', type=Path,
+                    help='private image output from a passing gate, checked against local build inputs')
     args=ap.parse_args()
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*',args.binary):
         ap.error('--binary must be a filename without path separators')
     out=ignored_output(Path(args.out))
+    reuse = args.reuse_objects_from.resolve() if args.reuse_objects_from else None
+    # Staging, compiler outputs and audit reports all belong to this image output.
+    with (out / 'runtime-build.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build(args, out, reuse)
+
+
+def build(args, out, reuse):
+    image=json.loads((out / 'image.json').read_text())
     if (out / 'world_config.h').is_file():
         proof=json.loads((out / 'world_archive.json').read_text())
-        image=json.loads((out / 'image.json').read_text())
         if (proof['sha256'] != image['sha256'] or
             proof['archive_sha256'] != hashlib.sha256(Path(args.archive).read_bytes()).hexdigest() or
             proof['config_sha256'] != hashlib.sha256((out / 'world_config.h').read_bytes()).hexdigest()):
@@ -182,7 +207,7 @@ def main():
     binary=out/args.binary
     binary.unlink(missing_ok=True)
     dst=prepare(out,Path(args.tables))
-    manifest=load_manifest(image_sha256=json.loads((out/'image.json').read_text())['sha256'])
+    manifest=load_manifest(image_sha256=image['sha256'])
     target=manifest['targets']['private']
     sources=target['units']+target['extra_units']
     excluded=sorted(n for n,r in manifest['sources'].items()
@@ -195,12 +220,29 @@ def main():
     ranges=list(MW_IMAGE_RANGES)
     (out/'runtime_compile_flags.json').write_text(json.dumps(flags,indent=2)+'\n')
     (out/'runtime_mw_ranges.json').write_text(json.dumps(ranges,indent=2)+'\n')
-    inventory={}
-    def isolate(source):
-        if source in ('private_crt.c','private_win32.c','imports.c'):return source,[]
-        return source,quarantine(dst/source,flags,ranges,portable=True)
+    provider = target['disabled_provider']
+    cache = RuntimeObjects(ROOT, out, image['sha256'], ranges, reuse)
+    # Only report.m reads the build ID. A timestamp or merge commit must not
+    # invalidate every other translation unit.
+    common_flags = [f for f in flags if not f.startswith('-DPORT_BUILD_ID=')]
+
+    def one(source):
+        return cache.build(source, flags if source == 'report.m' else common_flags)
+
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for name,disabled in pool.map(isolate,sources):inventory[name]=disabled
+        built = list(pool.map(one, sources + [provider]))
+    objects = [obj for obj, _, _ in built]
+    audits = [audit for _, audit, _ in built]
+    counts = Counter(status for _, _, status in built)
+    print(f"runtime objects: compiled={counts['compiled']} local={counts['local']} gate={counts['gate']}", flush=True)
+
+    # Apply the single-unit quarantine policies and the complete cross-unit
+    # audit to the same compiler-expanded inventory. Both run on cache hits.
+    quarantine_manifest = load_manifest()
+    for audit in audits[:-1]:
+        if audit['unit'] not in ('private_crt.c', 'private_win32.c', 'imports.c'):
+            check_audits([audit], quarantine_manifest, quarantine_manifest['targets']['private']['extra_sources'])
+    inventory = {source: [] for source in sources}  # audit-only quarantine never rewrites bodies
     (out/'runtime_isolation.json').write_text(json.dumps(inventory,indent=2)+'\n')
     verify_staged(dst,manifest)
     verify_renderer(inventory)
@@ -213,32 +255,9 @@ def main():
                           'private_carbon_resolution_write', 'private_carbon_resolution_evidence') for row in inventory['boot.c']):
         raise ValueError('private SkipFE setup was quarantined')
     print('quarantined function bodies:',sum(map(len,inventory.values())),flush=True)
-    objects=[]
-    def one(source):
-        obj=dst/(source+'.o')
-        # Disabled C++ features must not install exit handlers for empty owners.
-        # Real dynamic initialization still fails checked_engine_initializers.
-        r=subprocess.run(['clang',*flags,'-c',str(dst/source),'-o',str(obj)],capture_output=True,text=True)
-        (dst/(source+'.log')).write_text(r.stdout+r.stderr)
-        return obj,r.returncode,r.stderr
-    failures=[]
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for obj,rc,err in pool.map(one,sources):
-            objects.append(obj)
-            if rc:failures.append((obj.name,err[-1500:]))
-    if failures:
-        print('runtime failed translation units:',len(failures))
-        for name,err in failures[:5]:print(name,err)
-        raise SystemExit(1)
-    checked_engine_initializers([dst/(name+'.o') for name in sources
+    checked_engine_initializers([obj for name, obj in zip(sources, objects[:-1])
                                  if target['extra_sources'].get(name, manifest['sources'].get(name, {})).get('constructors') != 'allowed'])
-    provider=stage_disabled(dst,manifest)
-    obj,rc,err=one(provider)
-    if rc:raise RuntimeError(err[-2000:])
-    check_disabled_boundary(objects,obj,manifest)
-    objects.append(obj)
-    with concurrent.futures.ThreadPoolExecutor(min(args.jobs, 3)) as pool:
-        audits=list(pool.map(lambda name: audit_unit(dst/name, flags, ranges), sources+[provider]))
+    check_disabled_boundary(objects[:-1], objects[-1], manifest)
     (out/'layer_audits.json').write_text(json.dumps(audits,indent=2)+'\n')
     audit=check_audits(audits,manifest,target['extra_sources'],require_complete=True)
     (out/'game_layers_audit.json').write_text(json.dumps(audit,indent=2)+'\n')
@@ -247,7 +266,6 @@ def main():
     nm=subprocess.run(['nm','-u',*map(str,objects)],capture_output=True,text=True,check=True).stdout
     refs=set(re.findall(r'\b_mw_(f_[0-9A-Fa-f]{8}(?:_orig)?)\b',nm))
     nm=checked_runtime_symbols(objects)
-    image=json.loads((out/'image.json').read_text())
     pe=recomp.PE(image['exe'],expected_sha256=image['sha256'])
     addresses=re.search(r'guest_func_addr\[\] = \{([^}]+)',(out/'table.c').read_text())[1]
     starts=sorted(int(v.strip().removesuffix('u'),16) for v in addresses.split(','))

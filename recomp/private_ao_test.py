@@ -138,7 +138,7 @@ static void draw_impl(ARGS){++native;}
 static void ssao_record(ARGS){++records;last_dst=ssao_replay_dst;}
 static int prepares,replays;static id enc;
 static int ssao_depth_prepare(id<MTLTexture>z){++prepares;return 1;}
-static void ssao_open(id<MTLTexture>z,int cuts){}
+static void ssao_open(id<MTLTexture>z,int cuts,id<MTLTexture>resolved){if(resolved)__builtin_trap();}
 static void rt_render_list_replay(id list,id encoder){++replays;}
 static void end_pass(void){}
 HELPER
@@ -179,6 +179,7 @@ int main(void){@autoreleasepool{
 """
     original_receiver = 'static id<MTLTexture> carbon_ao_receiver(id<MTLTexture> depth) {\n    if(ssao_serial!=frame_serial || ssao_depth!=depth || !ssao_depth_prepare(depth))return nil;\n    ssao_open(ssao_half_depth,0);\n    rt_render_list_replay(ssao_rec,enc);end_pass();memset(&ssao_eb,0,sizeof ssao_eb);\n    return ssao_mask.tex;\n}\n'
     assert hashlib.sha256(original_receiver.encode()).hexdigest() == 'deec7050e66c2abb2350ad797580425dc9bc2dd2b492d67ce09402907be44846'
+    original_receiver = original_receiver.replace('ssao_open(ssao_half_depth,0);', 'ssao_open(ssao_half_depth,0,nil);')
     # The classifier that erased every particle quad (shipped with the lamp pools On).
     quad_helper = '''static int carbon_ao_protected(const char *effect, unsigned blend) {
     if(blend==2 && !strcmp(effect,"IDI_WORLD_FX/world/p0"))return 2;
@@ -366,6 +367,7 @@ def prewarm_fixture(tmp, post, production):
 #define NFS_GAME_PRIVATE 2
 static id x_post_library(unsigned n){return (id)mtl;}
 static int x_pipeline_init(void){return 1;}
+static id x_pso(id lib,NSString *s,MTLPixelFormat a,MTLPixelFormat b){return (id)mtl;}
 static id x_edr_pipeline(NSString *s,NSUInteger n,int lamp){return (id)mtl;}
 static id lamp_pipeline(NSUInteger n,int view){return (id)mtl;}
 void render_carbon_lamplight_prewarm(void){}

@@ -33,6 +33,17 @@
       },
       "provider": "carbon_camera_setup",
       "job": "A3.3"
+    },
+    {
+      "address": "0071C770",
+      "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
+      "witness": {
+        "start": "0071C770",
+        "length": 16,
+        "sha256": "767177c370c291a2e98ca5e9e1be6e581fca39d27a5df4bbc75ac1fb851e873c"
+      },
+      "provider": "carbon_movie_fit",
+      "job": "A3.3"
     }
   ]
 }

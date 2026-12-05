@@ -24,7 +24,8 @@ PRELUDE = r'''
 #include <string.h>
 #include "host/shaders/sm_translate.h"
 #include "recomp/private_runtime/carbon_ao_glow.h"
-enum { HL_RECEIVER=0x10000, HL_CASTER=0x20000, HL_VARIANTS=0x30000 };
+enum { HL_RECEIVER=0x10000, HL_CASTER=0x20000, HL_RAY_RECEIVER=0x30000, HL_VARIANTS=0x30000 };
+static int rt_shadow_requested(void) { return 0; }
 enum { MAT_VARIANT_WATER=0x100, MAT_VARIANT_GLASS, MAT_VARIANT_TREES,
  MAT_VARIANT_BONE, MAT_VARIANT_SOFT_SMOKE, MAT_VARIANT_SOFT_SMOKE_RESOLVED,
  MAT_VARIANT_SOFT_SMOKE_LATE, MAT_VARIANT_CARBON_LAMP, MAT_VARIANT_HEADLAMP_CLEAR,
@@ -32,7 +33,7 @@ enum { MAT_VARIANT_WATER=0x100, MAT_VARIANT_GLASS, MAT_VARIANT_TREES,
  MAT_VARIANT_CLEARCOAT, MAT_VARIANT_RAIN_COVER=0x110,
  MAT_VARIANT_RAIN_COVER_FILM, MAT_VARIANT_AUX=0x200 };
 typedef struct {
- uint64_t key; SmResult refl; volatile int pending; int ok; dispatch_semaphore_t ready;
+ uint64_t key,bounce_hash; SmResult refl; volatile int pending; int ok; dispatch_semaphore_t ready;
  uint32_t *tokens, ntokens; SmOptions opt; uint32_t variant;
 } ShaderEntry;
 typedef struct {
@@ -47,6 +48,9 @@ static dispatch_queue_t shader_q,shader_workers[4];
 static const char *scratch;
 static const char *userdata_dir(void) { return scratch; }
 static void diag_event(const char *fmt,...) {}
+#define RT_BOUNCE_CORE_ONLY
+#include "runtime/rt_bounce.h"
+int rt_bounce_enabled(void) { return 0; }
 static int headlights_enabled(void) { return 0; }
 static int rain_cover_on(void) { return 0; }
 static int roadfilm_enabled(void) { return 0; }
@@ -54,6 +58,7 @@ static int realworld_materials_mode(void) { return 0; }
 static int roadfilm_shader_hash(uint64_t h) { return 0; }
 static int clearcoat_shader_hash(uint64_t h) { return 0; }
 uint32_t carbon_coat_cache_variant(uint64_t h,uint32_t v) { return v; }
+void carbon_coat_refresh_cache(void) {}
 void carbon_coat_record_key(uint64_t b,uint64_t h,uint32_t v) {}
 uint32_t *carbon_daynight_shader(const uint32_t *t,uint32_t n,uint32_t *p) { return NULL; }
 uint32_t *carbon_coat_shader(const uint32_t *t,uint32_t n,uint32_t *p) { return NULL; }

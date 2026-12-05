@@ -23,7 +23,7 @@
   "bindings": {
     "carbon_daynight_cars.c": {
       "source": "carbon_daynight_cars.h",
-      "sha256": "03601bb79d4327b30c56362083927cdadce8b0984324b2a9e8caef323e7ae0d1",
+      "sha256": "d4c15a6d746643ad3c2917514132f7987e6791e28dda9dd7a70be554d31d2582",
       "functions": {}
     }
   },

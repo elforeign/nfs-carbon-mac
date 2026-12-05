@@ -18,6 +18,8 @@ Finish warmup: 12 paint/lamp programs, 18 startup/material/HDR scenarios,
 144 toggles including material changes: 0 draw compiles, 0 environment
 restoration failures. Original catalogue: 384 draw compiles; warming only the
 startup material choice: 180, both exit 1. Compiler double; no frame timing claim.
+Draw lookup: 4,000 environment reads on main, zero after the first lookup
+with caching. An unconditional-refresh control makes 6,000 reads and fails.
 Private executable or translator absent: exit 3; no game is launched.
 """
 from pathlib import Path
@@ -46,10 +48,18 @@ HARNESS = r'''
 #include "tests/sm_interp.h"
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <vector>
+static unsigned environment_reads;
+static char *counted_getenv(const char *name) {
+    ++environment_reads;
+    return getenv(name);
+}
+#define getenv counted_getenv
 #include "coat.inc"
+#undef getenv
 struct ShaderEntry { uint32_t *tokens, ntokens; uint64_t key; SmOptions opt; uint32_t variant; std::vector<uint32_t> compiled_tokens; };
 struct Obj {
     uint32_t *tokens, ntokens; uint64_t tokens_hash, memo_key[2], last_key;
@@ -157,6 +167,7 @@ static int live(std::map<uint64_t,Program> &original) {
             unsigned value=(step&1)?!start:start;
             setenv("NFS_CARBON_COAT",(row==0?!value:false)?"0":"1",1);
             setenv("NFS_CARBON_MATERIALS",(row==1?!value:false)?"0":"1",1);
+            carbon_coat_refresh_cache();
             ShaderEntry *v=get_shader_variant(&vs,&options,0),*q=get_shader_variant(&ps,&options,0);
             Program pv=live_program(v),pp=live_program(q);
             const Record &record=row==0?paint:chrome;
@@ -192,6 +203,7 @@ static int warm(std::map<uint64_t,Program> &original) {
         shaders.clear();nshaders=0;memset(vcache,0,sizeof vcache);
         setenv("NFS_CARBON_REFLECT_HDR",hdr,1);setenv("NFS_CARBON_MATERIALS",materials,1);
         if(start==2)unsetenv("NFS_CARBON_COAT");else setenv("NFS_CARBON_COAT",start?"1":"0",1);
+        carbon_coat_refresh_cache();
         std::vector<Obj> objects;
         for(auto &item:original) {
             Obj s={};s.tokens=item.second.tokens.data();s.ntokens=item.second.tokens.size();
@@ -205,6 +217,7 @@ static int warm(std::map<uint64_t,Program> &original) {
         for(int step=0;step<8;++step) {
             setenv("NFS_CARBON_COAT",step&1?"1":"0",1);
             setenv("NFS_CARBON_MATERIALS",step&2?"1":"0",1);
+            carbon_coat_refresh_cache();
             for(Obj &s:objects)get_shader_variant(&s,&options,0);
         }
         misses+=compiled;
@@ -212,8 +225,23 @@ static int warm(std::map<uint64_t,Program> &original) {
     printf("WARM programs=%zu scenarios=18 toggles=144 draw_compiles=%u restore_failures=%u\n",original.size(),misses,restores);
     return misses||restores?1:0;
 }
+static int cache_reads(void) {
+    const uint64_t paint = 0x4c70062f23adfc25ull, lamp = 0xb53b3a3b390249b4ull;
+    const uint32_t variant = 1u << 12;
+    uint32_t paint_key = carbon_coat_cache_variant(paint, variant);
+    uint32_t lamp_key = carbon_coat_cache_variant(lamp, variant);
+    environment_reads = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        if (carbon_coat_cache_variant(paint, variant) != paint_key ||
+            carbon_coat_cache_variant(lamp, variant) != lamp_key) return 2;
+    }
+    printf("LOOKUP environment_reads=%u expected=0\n", environment_reads);
+    return environment_reads != 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
+    if (!strcmp(argv[2], "cache-reads")) return cache_reads();
     bool retail = !strcmp(argv[2], "retail");
     FILE *file = fopen(argv[1], "rb"); if (!file) return 2;
     fseek(file, 0, SEEK_END); size_t size = ftell(file); rewind(file);
@@ -304,7 +332,8 @@ def main():
     switches = switch_registry(ROOT)
     assert switches is None or '\nNFS_CARBON_COAT\tprivate\t1\t' in switches
     out = ignored_output(HERE/'out/carbon/coat_check')
-    (out/'coat.inc').write_bytes((HERE/'private_runtime/carbon_coat.h').read_bytes())
+    coat = (HERE/'private_runtime/carbon_coat.h').read_text()
+    (out/'coat.inc').write_text(coat)
     (out/'submit.inc').write_bytes((HERE/'private_runtime/game_compat_shader_submit.h').read_bytes())
     render=(ROOT/'runtime/render.m').read_text()
     start=render.index('typedef struct { uint32_t serial, variant; uint8_t opt[48]; ShaderEntry *e; } VariantCache;')
@@ -330,23 +359,28 @@ def main():
     (out/'lookup.inc').write_text(lookup)
     (out/'coat.cpp').write_text(HARNESS)
     binary = out/'coat'
-    run(['clang++', '-std=c++17', '-O1', '-w', '-DNFS_GAME=2', '-DNFS_GAME_PRIVATE=2', '-I', shaders, '-I', out, out/'coat.cpp',
-         shaders/'tests/sm_interp.cpp', library, '-framework', 'Foundation', '-framework', 'Metal', '-o', binary])
+    compiler = ['clang++', '-std=c++17', '-O1', '-w', '-DNFS_GAME=2', '-DNFS_GAME_PRIVATE=2', '-I', shaders, '-I', out, out/'coat.cpp',
+                shaders/'tests/sm_interp.cpp', library, '-framework', 'Foundation', '-framework', 'Metal', '-o']
+    run([*compiler, binary])
+    print(run([binary, exe, 'cache-reads']))
+    old = coat.replace('if (!carbon_coat_tags_ready) carbon_coat_refresh_cache();', 'carbon_coat_refresh_cache();')
+    assert old != coat
+    (out/'coat.inc').write_text(old)
+    run([*compiler, out/'old-cache-reads'])
+    print(run([out/'old-cache-reads', exe, 'cache-reads'], expected=1))
+    (out/'coat.inc').write_text(coat)
     print(run([binary, exe, 'live']))
     print(run([binary, exe, 'warm']))
     (out/'lookup.inc').write_text(lookup.replace('static void preload_finish(Obj s,SmOptions opt) { '+call,'static void preload_finish(Obj s,SmOptions opt) { '+original_call))
-    run(['clang++', '-std=c++17', '-O1', '-w', '-DNFS_GAME=2', '-DNFS_GAME_PRIVATE=2', '-I', shaders, '-I', out, out/'coat.cpp',
-         shaders/'tests/sm_interp.cpp', library, '-framework', 'Foundation', '-framework', 'Metal', '-o', out/'old-finish-warm'])
+    run([*compiler, out/'old-finish-warm'])
     print(run([out/'old-finish-warm', exe, 'warm'], expected=1))
     old_lookup=lookup.replace('variant = carbon_coat_cache_variant(s->tokens_hash, variant);','(void)0;')
     assert old_lookup!=lookup
     (out/'lookup.inc').write_text(old_lookup)
-    run(['clang++', '-std=c++17', '-O1', '-w', '-DNFS_GAME=2', '-DNFS_GAME_PRIVATE=2', '-I', shaders, '-I', out, out/'coat.cpp',
-         shaders/'tests/sm_interp.cpp', library, '-framework', 'Foundation', '-framework', 'Metal', '-o', out/'old-cache'])
+    run([*compiler, out/'old-cache'])
     print(run([out/'old-cache', exe, 'live'], expected=1))
     (out/'lookup.inc').write_text(lookup.replace('r.vertex=carbon_coat_recipe_key(r.vertex);','r.vertex=r.vertex;').replace('r.fragment=carbon_coat_recipe_key(r.fragment);','r.fragment=r.fragment;'))
-    run(['clang++', '-std=c++17', '-O1', '-w', '-DNFS_GAME=2', '-DNFS_GAME_PRIVATE=2', '-I', shaders, '-I', out, out/'coat.cpp',
-         shaders/'tests/sm_interp.cpp', library, '-framework', 'Foundation', '-framework', 'Metal', '-o', out/'old-prewarm'])
+    run([*compiler, out/'old-prewarm'])
     print(run([out/'old-prewarm', exe, 'live'], expected=1))
     (out/'lookup.inc').write_text(lookup)
     print(run([binary, exe, 'patched']))

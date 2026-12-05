@@ -8,6 +8,23 @@ import subprocess
 REGISTRY = Path(__file__).resolve().parent / 'private_runtime' / 'hooks'
 
 
+def registry_sha256(directory=REGISTRY):
+    """Fingerprint the names and contents consumed by load_registry."""
+    if not directory.is_dir():
+        raise ValueError(f'private hook registry missing: {directory}')
+    files = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+             for path in sorted(directory.glob('*.json'))]
+    return hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
+def archive_registry_current(metadata):
+    try:
+        proof = json.loads(Path(metadata).read_text())
+        return isinstance(proof, dict) and proof.get('hook_registry_sha256') == registry_sha256()
+    except (OSError, ValueError):
+        return False
+
+
 def load_registry(pe, functions, directory=None):
     """Validate every record before generation; an empty directory changes no C."""
     directory = Path(directory) if directory is not None else REGISTRY
@@ -101,3 +118,11 @@ def check_providers(hooks, objects, archive=None):
             raise ValueError(f'{record["record"]}: missing provider {record["provider"]}')
         if archive is not None and not {f'f_{address:08X}', original_name(address)} <= guest_names:
             raise ValueError(f'{record["record"]}: archive lacks wrapper/original; regenerate it')
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Exit successfully if archive metadata matches the current hook registry.')
+    parser.add_argument('metadata', type=Path, help='archive proof JSON')
+    raise SystemExit(0 if archive_registry_current(parser.parse_args().metadata) else 1)

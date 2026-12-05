@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+- **HDR highlights:** with HDR on, bright highlights keep their detail instead of clipping to white.
+- **Notch area:** with Fill notch area on, the minimap marker and the rear-view mirror stay inside the HUD and its frame.
+- **Career opening movie:** fits a 16:9 screen without spilling past the edges.
+- **Going back to an older version:** run that version's Setup again.
+
 ## 1.5.0
 
 - **Day and night on by default:** the in-game clock moves the sky and lighting from day to night. You can turn it off in F10 > Picture > Day-night lighting (applies at the next start).

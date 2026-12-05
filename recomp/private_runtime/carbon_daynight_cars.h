@@ -1,6 +1,7 @@
 /* In-game cars by day: Most Wanted's sun-relative rig through Carbon's own light builder. */
 #include "host.h"
 #include "lighting_colour.h"
+#include "rt_bounce.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,6 +86,163 @@ static float carbon_dn_cars_luma(const uint8_t *row) {
     return .299f*carbon_dn_cars_get(row)+.587f*carbon_dn_cars_get(row+4)+.114f*carbon_dn_cars_get(row+8);
 }
 
+// A builder scope isolates the fixed rig entries from gathered point lights.
+typedef struct {
+    unsigned fill_mask;
+    float delta[10][4];
+    int normalized;
+} CarbonBounceBuild;
+static CarbonBounceBuild *bounce_build;
+
+void carbon_bounce_accumulate(Cpu *c, void (*original)(Cpu *)) {
+    CarbonBounceBuild *build=bounce_build;
+    unsigned slot=c->esi/16;
+    if (!build || M32(c->esp)!=0x00747096u || slot>=4 || !(build->fill_mask&(1u<<slot))) {
+        original(c);
+        return;
+    }
+    uint32_t sh=c->ecx;
+    float before[10][4];
+    memcpy(before,G+sh,sizeof before);
+    original(c);
+    for (unsigned j=0; j<10; ++j)
+        for (unsigned k=0; k<4; ++k)
+            build->delta[j][k]+=MF32(sh+16*j+4*k)-before[j][k];
+}
+
+void carbon_bounce_normalize(Cpu *c, void (*original)(Cpu *)) {
+    CarbonBounceBuild *build=bounce_build;
+    if (!build || M32(c->esp)!=0x007470BFu) {
+        original(c);
+        return;
+    }
+    // The native normalizer scales every row of a channel by the same factor.
+    // Observe its full-context scale from the strongest coefficient, then apply
+    // that same scale to the fill increments. RGB and luminance stay separate.
+    uint32_t sh=c->ecx;
+    float before[10][4];
+    memcpy(before,G+sh,sizeof before);
+    original(c);
+    for (unsigned k=0; k<4; ++k) {
+        unsigned strongest=0;
+        for (unsigned j=1; j<10; ++j)
+            if (fabsf(before[j][k])>fabsf(before[strongest][k])) strongest=j;
+        float x=before[strongest][k];
+        float scale=x!=0 ? MF32(sh+16*strongest+4*k)/x : 1;
+        if (!isfinite(scale)) return;
+        for (unsigned j=0; j<10; ++j) build->delta[j][k]*=scale;
+    }
+    build->normalized=1;
+}
+
+static int carbon_bounce_build(Cpu *c, void (*original)(Cpu *),float delta[10][4]) {
+    if (!rt_bounce_enabled()) {
+        original(c);
+        return 0;
+    }
+    uint32_t rig=M32(c->esp+8), caller=M32(c->esp);
+    if (!rig || (caller!=0x0074731Fu && caller!=0x007DE757u)) {
+        original(c);
+        return 0;
+    }
+    CarbonBounceBuild build={0};
+    unsigned index=0;
+    for (unsigned slot=0;slot<4;++slot) {
+        if (MF32(rig+0x1c+slot*0x1c)==0) continue;
+        if (slot) build.fill_mask|=1u<<index;
+        ++index;
+    }
+    CarbonBounceBuild *outer=bounce_build;
+    bounce_build=&build;
+    original(c);
+    bounce_build=outer;
+    if (!build.normalized || c->eax!=1) return 0;
+    memcpy(delta,build.delta,sizeof build.delta);
+    return 1;
+}
+
+// The effect uploads the ten rows directly as c0..c9. Match RGB so shaders
+// that omit the luminance term still find their captured context.
+enum { BOUNCE_CONTEXTS=256, BOUNCE_LOOKUP=8 };
+static struct {
+    uint64_t key;
+    float full[10][4], fill[10][4];
+} bounce_contexts[BOUNCE_CONTEXTS];
+
+static uint64_t carbon_bounce_key(const float full[10][4]) {
+    uint64_t hash=1469598103934665603ull;
+    for (unsigned j=0; j<10; ++j) for (unsigned k=0; k<3; ++k) {
+        uint32_t bits;
+        memcpy(&bits,&full[j][k],sizeof bits);
+        hash=(hash^bits)*1099511628211ull;
+    }
+    return hash ?: 1;
+}
+static int carbon_bounce_equal(const float a[10][4],const float b[10][4]) {
+    for (unsigned j=0; j<10; ++j) if (memcmp(a[j],b[j],3*sizeof(float))) return 0;
+    return 1;
+}
+static void carbon_bounce_save(uint32_t coefficients,const float fill[10][4]) {
+    float full[10][4];
+    memcpy(full,G+coefficients,sizeof full);
+    uint64_t key=carbon_bounce_key(full);
+    unsigned slot=(unsigned)(key^(key>>32))%BOUNCE_CONTEXTS;
+    for (unsigned i=0;i<BOUNCE_LOOKUP;++i) {
+        unsigned at=(slot+i)%BOUNCE_CONTEXTS;
+        if (bounce_contexts[at].key && (bounce_contexts[at].key!=key ||
+            !carbon_bounce_equal(full,bounce_contexts[at].full))) continue;
+        slot=at;
+        break;
+    }
+    bounce_contexts[slot].key=key;
+    memcpy(bounce_contexts[slot].full,full,sizeof full);
+    memcpy(bounce_contexts[slot].fill,fill,sizeof bounce_contexts[slot].fill);
+    if (diag_on) {
+        static unsigned reported;
+        if (reported<3) {
+            ++reported;
+            diag_event("rt-bounce car context rgb=%.6f,%.6f,%.6f fill=%.6f,%.6f,%.6f",
+                full[0][0],full[0][1],full[0][2],fill[0][0],fill[0][1],fill[0][2]);
+        }
+    }
+}
+int carbon_bounce_fill(const float full[10][4],float fill[10][4]) {
+    uint64_t key=carbon_bounce_key(full);
+    unsigned slot=(unsigned)(key^(key>>32))%BOUNCE_CONTEXTS;
+    for (unsigned i=0;i<BOUNCE_LOOKUP;++i) {
+        unsigned at=(slot+i)%BOUNCE_CONTEXTS;
+        if (bounce_contexts[at].key==key && carbon_bounce_equal(full,bounce_contexts[at].full)) {
+            memcpy(fill,bounce_contexts[at].fill,sizeof bounce_contexts[at].fill);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The queued car draw rotates its SH into part space before uploading c0..c9.
+// Rotate the isolated fill by the same native operator and save the new pair.
+void carbon_bounce_rotate(Cpu *c, void (*original)(Cpu *)) {
+    uint32_t coefficients=c->ecx;
+    float fill[10][4];
+    if (!rt_bounce_enabled() || M32(c->esp)!=0x00746817u ||
+        !carbon_bounce_fill((const float (*)[4])(G+coefficients),fill)) {
+        original(c);
+        return;
+    }
+    Cpu rotation=*c;
+    uint32_t scratch=(c->esp-sizeof fill)&~15u;
+    rotation.esp=scratch-8;
+    rotation.ecx=scratch;
+    M32(rotation.esp)=M32(c->esp);
+    // The native routine reuses its argument slot as temporary storage.
+    M32(rotation.esp+4)=M32(c->esp+4);
+    memcpy(G+scratch,fill,sizeof fill);
+    original(&rotation);
+    memcpy(fill,G+scratch,sizeof fill);
+    original(c);
+    carbon_bounce_save(coefficients,fill);
+}
+
 /* 00746A00(context, rig, position, local, view matrix, view), cdecl, returns 1.
  * Writes light colours +10..3B, directions +50/+60/+70 (x/y/z per light) and
  * harmonics +130..1CF. Day weight d = 1 - night: 1 builds from the private rig
@@ -99,8 +257,14 @@ void carbon_daynight_cars(Cpu *c, void (*original)(Cpu *)) {
     int d65 = lighting_mode_d65() && carbon_dn_cars_on() &&
         carbon_daynight_d65_rig(&sun_ratio,&ambient_ratio);
     if (d65 && tod && context) d = 1;
-    if (!(d > 0) || (rig != 0x00A6CC20u && rig != 0x00A6CCC0u && rig != 0x00A6CD60u)) {
+    if (!context) {
         original(c);
+        return;
+    }
+    int clock_rig=rig==0x00A6CC20u || rig==0x00A6CCC0u || rig==0x00A6CD60u;
+    if (!(d > 0) || !clock_rig) {
+        float fill[10][4];
+        if (carbon_bounce_build(c,original,fill)) carbon_bounce_save(context+0x130,fill);
         return;
     }
     if (d > 1) d = 1;
@@ -127,7 +291,8 @@ void carbon_daynight_cars(Cpu *c, void (*original)(Cpu *)) {
         memcpy(G+scratch,G+context,0x1d0);
         M32(base+4) = scratch;
     }
-    original(&call);
+    float day_fill[10][4];
+    int have_day=carbon_bounce_build(&call,original,day_fill);
     carbon_dn_cars_specular(G+(d < 1 ? scratch : context),G+rig);
     if (d65) {
         float rgb[3];
@@ -159,6 +324,7 @@ void carbon_daynight_cars(Cpu *c, void (*original)(Cpu *)) {
         }
     }
     if (d >= 1) {
+        if (have_day) carbon_bounce_save(context+0x130,day_fill);
         uint32_t esp = c->esp;
         *c = call;
         c->esp = esp+4;
@@ -167,7 +333,8 @@ void carbon_daynight_cars(Cpu *c, void (*original)(Cpu *)) {
     /* The native call's frame reuses the scratch stack: keep a host copy. */
     uint8_t day[0x1d0];
     memcpy(day,G+scratch,sizeof day);
-    original(c);
+    float native_fill[10][4];
+    int have_native=carbon_bounce_build(c,original,native_fill);
     for (unsigned k=0;k<3;++k) {
         float wn = (1-d)*carbon_dn_cars_luma(G+context+0x10+0x10*k);
         float wp = d*carbon_dn_cars_luma(day+0x10+0x10*k);
@@ -186,4 +353,9 @@ void carbon_daynight_cars(Cpu *c, void (*original)(Cpu *)) {
         MF32(context+at) = (1-d)*MF32(context+at)+d*carbon_dn_cars_get(day+at);
     for (uint32_t at=0x130;at<0x1d0;at+=4)
         MF32(context+at) = (1-d)*MF32(context+at)+d*carbon_dn_cars_get(day+at);
+    if (have_day && have_native) {
+        for (unsigned j=0;j<10;++j)
+            for (unsigned k=0;k<4;++k) day_fill[j][k]=d*day_fill[j][k]+(1-d)*native_fill[j][k];
+        carbon_bounce_save(context+0x130,day_fill);
+    }
 }

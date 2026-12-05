@@ -17,6 +17,8 @@ C3 ramp mock: target=45, full throttle/no brake, steer along the deck line
 Tick log repeats=0, new cumulative tick=1 with dispatch counter fixed at1;
 the old per-dispatch counter logs0 new ticks and its mutant exits1.
 Reverse approach at50 m is already on the deck line; a45 m entry fails this control.
+Reverse coast corner: just past the sharp Palmont turn, the old speed profile
+requests 25 m/s and fails the 6 m/s limit. The far approach still requests 25.
 A pre-bridge tick emits one trace; part-5
 bridge-only diagnostics emit zero and fail. Duplicate ticks emit none.
 C3 mock: left offset -> positive/right stick; right -> negative/left.
@@ -63,6 +65,8 @@ HARNESS = r'''
 #include "carbon_autodrive.h"
 uint8_t *G;
 int diag_on = 1;
+uint64_t diag_current_frame(void){return 0;}
+void diag_shot_request(uint64_t frame){(void)frame;}
 static HostFn present_callback;
 static unsigned registrations, handovers[2], returns, samples, census_samples, departures;
 static unsigned force_calls[2];
@@ -318,6 +322,18 @@ int main(void) {
  setenv("NFS_CARBON_C3_ROUTE","coast-reverse",1);
  CHECK(carbon_c3drive_direction()==-2&&carbon_c3drive_node(0,-2)==5384&&carbon_c3drive_node(28,-2)==1018);
  CHECK(carbon_c3drive_frame(0x5000,now)&&!carbon_c3drive_active);
+ /* A right-angle Palmont exit in reverse, with 40 m of road past the cut. */
+ for(unsigned i=0;i<=28;++i) {
+   uint32_t node=0x400000+32*carbon_c3drive_node(i,-2);
+   MF32(node)=i>24 ? 10*(i-24) : 0;
+   MF32(node+4)=0;
+   MF32(node+8)=10*(i<24 ? i : 24);
+ }
+ carbon_c3drive_build(0x400000,0,-2);
+ unsigned coast_exit=0;
+ while(coast_exit+1<carbon_c3drive_count&&carbon_c3drive_arc[coast_exit]<264.) ++coast_exit;
+ printf("COAST EXIT near=%.1f far=%.1f\n",carbon_c3drive_vmax[coast_exit],carbon_c3drive_vmax[0]);
+ CHECK(carbon_c3drive_vmax[coast_exit]==6.f&&carbon_c3drive_vmax[0]==25.f);
  diag_on=0;CHECK(carbon_c3drive_direction()==0);diag_on=1;
  setenv("NFS_CARBON_C3_ROUTE","forward",1);
  M32(0xB77EC8)=0x400000;
@@ -511,6 +527,7 @@ def main():
             'c3-part5-route-trace': follower.replace('bridge_trace || tick%30==0', 'bridge_trace'),
             # Each restores one behaviour of the stopped part-6 follower.
             'c3-constant-36': follower.replace('double target=carbon_c3drive_vmax[here];', 'double target=36.;'),
+            'coast-no-reverse-turn-cap': follower.replace('fminf(carbon_c3drive_vmax[i],6.f)', 'carbon_c3drive_vmax[i]'),
             'c3-velocity-heading': follower.replace('if (planar<8. &&', 'if (planar<0. &&'),
             'c3-no-reverse': follower.replace('speed<4. &&', 'speed<0. &&'),
             'c3-no-end': follower.replace('>=10.) carbon_c3drive_reason', '>=1e9) carbon_c3drive_reason'),

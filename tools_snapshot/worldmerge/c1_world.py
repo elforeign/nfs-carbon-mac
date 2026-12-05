@@ -476,7 +476,7 @@ def _output_path(out, roots):
 def _write_pair(mw_root, carbon_root, stage, *, zones=False, shift=DEFAULT_SHIFT, _link=True):
     shift = _physics_shift(shift)
     coast = _link and shift == c3_crossing.COAST_SHIFT
-    require(not (coast and zones), 'the coast link imports only traffic districts; omit --zones')
+    require(not (coast and zones), 'the coast link selects its own zone records; omit --zones')
     render = (shift[1], -shift[0])
     carbon, cs, _ = load_index(carbon_root, 'L5RA')
     source, ms, _ = load_index(mw_root, 'L2RA')
@@ -485,8 +485,8 @@ def _write_pair(mw_root, carbon_root, stage, *, zones=False, shift=DEFAULT_SHIFT
     schedule, mapping = document['composition'], document['numbers']['rockport']
     _check_placement(carbon, cs, source, ms, schedule['groups'], shift)
     if coast:
-        district_chunk = c1_zones.merge_districts(carbon, source, shift, carbon_root)
-        globals_ = {district_chunk.kind: district_chunk}
+        zone_chunk = c1_zones.merge_coast(carbon, source, shift, carbon_root)
+        globals_ = {zone_chunk.kind: zone_chunk}
     else:
         globals_ = {c.kind: c for c in _merge_globals(carbon, source, mapping, shift)} if zones else {}
     component = grid.merge(carbon, cs, source, ms,
@@ -1317,7 +1317,7 @@ def check(directory, mw_root=DEFAULT_MW, carbon_root=DEFAULT_CARBON, *, shift=DE
         index, _, _ = load_index(Path(directory)/'TRACKS', 'L5RA')
         carbon, _, _ = load_index(carbon_root, 'L5RA')
         source, _, _ = load_index(mw_root, 'L2RA')
-        zone_report = c1_zones.reread_districts(zone_tables.select(index), carbon, source, shift, carbon_root)
+        zone_report = c1_zones.reread_coast(zone_tables.select(index), carbon, source, shift, carbon_root)
         report = c3_coast_link.check(directory, mw_root, carbon_root)
         report['zones'] = zone_report
         return report

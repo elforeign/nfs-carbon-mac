@@ -56,7 +56,7 @@ static struct sockaddr_in cdl_address(uint32_t address,uint16_t port) {
 }
 static void cdl_packet(const CarbonLanLobby *l,unsigned kind,unsigned char *packet) {
     memset(packet,0,CDL_PACKET);memcpy(packet,"NFSC-LAN",8);
-    packet[8]=1;packet[9]=4;packet[10]=kind;memcpy(packet+12,cdl_build,64);
+    packet[8]=2;packet[9]=4;packet[10]=kind;memcpy(packet+12,cdl_build,64);
     cdl_put(packet+CDL_ID,l->id,8);cdl_put(packet+CDL_NONCE,l->hosting?l->nonce:l->peer.nonce,8);
     cdl_put(packet+CDL_ATTEMPT,l->attempt,8);cdl_put(packet+CDL_ADDRESS,l->address,4);
     cdl_put(packet+CDL_CONTROL,l->control_port,2);cdl_put(packet+CDL_GAME,l->game_port,2);
@@ -73,7 +73,7 @@ static void cdl_peer_send(CarbonLanLobby *l,unsigned kind) {
     cdl_send(l,kind,l->peer.address,l->peer.control_port);
 }
 static int cdl_decode(const unsigned char *p,unsigned n,const struct sockaddr_in *from,CarbonLanListing *out) {
-    if(n!=CDL_PACKET||memcmp(p,"NFSC-LAN",8)||p[8]!=1||p[9]!=4||p[11]||
+    if(n!=CDL_PACKET||memcmp(p,"NFSC-LAN",8)||p[8]!=2||p[9]!=4||p[11]||
        memcmp(p+12,cdl_build,64)||p[10]<CDL_QUERY||p[10]>CDL_CANCEL||
        !cdl_text((const char *)p+CDL_NAME,32))return 0;
     uint32_t address=(uint32_t)cdl_get(p+CDL_ADDRESS,4);
@@ -93,16 +93,36 @@ static void cdl_status(CarbonLanLobby *l,const char *text) {
     snprintf(l->status,sizeof l->status,"%s",text);
     if(diag_on)diag_event("CARBON LAN lobby state=%d %s",l->state,text);
 }
+static void cdl_proof_pair(const char *event,uint64_t attempt,uint64_t local,uint64_t peer) {
+    if(diag_on)diag_event("CARBON LAN proof %s %016llX %016llX %016llX",event,
+        (unsigned long long)attempt,(unsigned long long)local,(unsigned long long)peer);
+}
+static void cdl_proof_ready(const CarbonLanLobby *l) {
+    if(diag_on)diag_event("CARBON LAN proof ready %016llX %016llX %016llX %d %d %d",
+        (unsigned long long)l->attempt,(unsigned long long)l->id,(unsigned long long)l->peer.id,
+        l->local_ready,l->remote_ready,l->agreed);
+}
 static void cdl_detach(Cpu *c,CarbonLanLobby *l) {
     if(l->session)carbon_lan_session_close(c,l->session);
     carbon_lan_session_unreserve(c,l->game_port);l->session=0;l->game_port=0;
     memset(&l->peer,0,sizeof l->peer);l->attempt=l->remote_attempt=0;
-    l->local_ready=l->remote_ready=l->agreed=0;l->remote_name[0]=l->ticket[0]=0;
+    l->local_ready=l->remote_ready=l->agreed=l->sent_ready=0;l->remote_name[0]=l->ticket[0]=0;
+    l->race_phase=l->peer_phase=l->disconnected=0;
 }
-static void cdl_reset(Cpu *c,CarbonLanLobby *l,const char *reason) {
+static void cdl_reset(Cpu *c,CarbonLanLobby *l,const char *reason,const char *proof) {
+    int record=diag_on&&proof&&l->state==CARBON_LAN_ROOM;
+    uint64_t attempt=l->attempt,peer=l->peer.id;
+    if(l->race_phase) {
+        if(record&&!l->disconnected)cdl_proof_pair(proof,attempt,l->id,peer);
+        l->disconnected=1;cdl_status(l,reason);
+        return;
+    }
     cdl_detach(c,l);l->game_port=carbon_lan_session_reserve(c,l->address);
     l->nonce=cdl_random();l->state=l->game_port?(l->hosting?CARBON_LAN_HOST:CARBON_LAN_BROWSE):CARBON_LAN_ERROR;
     cdl_status(l,reason);
+    if(record&&l->game_port)cdl_proof_pair(proof,attempt,l->id,peer);
+    if(diag_on&&l->game_port)diag_event("CARBON LAN proof rebound %s %016llX %08X %u %u",
+        l->hosting?"host":"client",(unsigned long long)l->id,l->address,l->control_port,l->game_port);
 }
 static int cdl_open_failed(Cpu *c,CarbonLanLobby *l,const char *reason) {
     cdl_detach(c,l);if(l->fd>=0)close(l->fd);l->fd=-1;l->control_port=0;
@@ -111,8 +131,11 @@ static int cdl_open_failed(Cpu *c,CarbonLanLobby *l,const char *reason) {
 void carbon_lan_lobby_close(Cpu *c,CarbonLanLobby *l) {
     if(l->state==CARBON_LAN_IDLE)return;
     if(l->peer.id)cdl_peer_send(l,CDL_CANCEL);
+    int was_room=l->state==CARBON_LAN_ROOM;
+    uint64_t attempt=l->attempt,id=l->id,peer=l->peer.id;
     cdl_detach(c,l);if(l->fd>=0)close(l->fd);
     memset(l,0,sizeof *l);l->fd=-1;
+    if(was_room)cdl_proof_pair("quit",attempt,id,peer);
 }
 int carbon_lan_lobby_open(Cpu *c,CarbonLanLobby *l,const char *name,int host) {
     if(l->state!=CARBON_LAN_IDLE)return 0;
@@ -151,6 +174,7 @@ int carbon_lan_lobby_join(Cpu *c,CarbonLanLobby *l,unsigned row) {
        (uint32_t)p->id==(uint32_t)l->id||!strcmp(p->name,l->name))return 0;
     l->peer=*p;l->attempt=cdl_random();l->deadline=now+5000;l->last_send=0;
     l->state=CARBON_LAN_JOINING;cdl_status(l,"Joining LAN game...");
+    cdl_proof_pair("joining",l->attempt,l->id,l->peer.id);
     cdl_peer_send(l,CDL_JOIN);return 1;
 }
 static int cdl_session(Cpu *c,CarbonLanLobby *l) {
@@ -177,7 +201,7 @@ static void cdl_receive(Cpu *c,CarbonLanLobby *l,const unsigned char *packet,con
             l->peer=*p;l->attempt=attempt;l->deadline=now+5000;
             snprintf(l->ticket,sizeof l->ticket,"%016llX%016llX",(unsigned long long)cdl_random(),(unsigned long long)cdl_random());
             l->state=CARBON_LAN_JOINING;
-            if(!cdl_session(c,l)){cdl_reset(c,l,"Join failed; waiting for a driver.");return;}
+            if(!cdl_session(c,l)){cdl_reset(c,l,"Join failed; waiting for a driver.",NULL);return;}
             cdl_status(l,"Driver joining...");
         }
         if(cdl_same(&l->peer,p)&&l->attempt==attempt)cdl_peer_send(l,CDL_OFFER);
@@ -186,18 +210,21 @@ static void cdl_receive(Cpu *c,CarbonLanLobby *l,const unsigned char *packet,con
               cdl_text((const char *)packet+CDL_TICKET,64)) {
         if(!l->session) {
             memcpy(l->ticket,packet+CDL_TICKET,64);
-            if(!cdl_session(c,l))cdl_reset(c,l,"Join failed; choose a game again.");
+            if(!cdl_session(c,l))cdl_reset(c,l,"Join failed; choose a game again.",NULL);
         }
     } else if(type==CDL_CANCEL&&l->peer.id&&cdl_same(&l->peer,p)&&
               p->nonce==(l->hosting?l->nonce:l->peer.nonce)&&attempt==l->attempt) {
-        cdl_reset(c,l,"Driver left the LAN game.");
+        cdl_reset(c,l,"Driver left the LAN game.","peer-quit");
     }
 }
 void carbon_lan_lobby_ready(CarbonLanLobby *l,int ready) {
-    if(l->state==CARBON_LAN_ROOM){l->local_ready=!!ready;l->last_send=0;}
+    if(l->state==CARBON_LAN_ROOM&&!l->race_phase){
+        l->local_ready=!!ready;l->last_send=0;
+        cdl_proof_ready(l);
+    }
 }
 void carbon_lan_lobby_tick(Cpu *c,CarbonLanLobby *l) {
-    if(l->state==CARBON_LAN_IDLE||l->state==CARBON_LAN_ERROR)return;
+    if(l->state==CARBON_LAN_IDLE||l->state==CARBON_LAN_ERROR||l->disconnected)return;
     uint64_t now=cdl_now();
     for(unsigned i=0;i<l->count;) {
         if(now-l->rows[i].seen>=CARBON_LAN_EXPIRY_MS){memmove(l->rows+i,l->rows+i+1,(--l->count-i)*sizeof *l->rows);}
@@ -219,26 +246,35 @@ void carbon_lan_lobby_tick(Cpu *c,CarbonLanLobby *l) {
     }
     if(l->session) {
         int result=carbon_lan_session_tick(c,l->session);
-        if(result<0){cdl_peer_send(l,CDL_CANCEL);cdl_reset(c,l,"The LAN session disconnected.");return;}
+        if(result<0){cdl_peer_send(l,CDL_CANCEL);cdl_reset(c,l,"The LAN session disconnected.","loss");return;}
         if(result==1&&l->state==CARBON_LAN_JOINING) {
             l->state=CARBON_LAN_ROOM;l->last_peer=now;l->last_send=0;
             cdl_status(l,"LAN room - confirm to change Ready; Back to leave.");
+            cdl_proof_pair("joined",l->attempt,l->id,l->peer.id);
         }
         unsigned char message[64];int reliable=0;
         unsigned n=carbon_lan_session_receive(l->session,message,sizeof message,&reliable);
         uint64_t nonce=l->hosting?l->nonce:l->peer.nonce;
-        if(n==29&&reliable&&!memcmp(message,"C3LR",4)&&cdl_get(message+4,8)==l->peer.id&&
-           cdl_get(message+12,8)==nonce&&cdl_get(message+20,8)==l->attempt&&message[28]<=1) {
+        if(n==30&&reliable&&!memcmp(message,"C3LR",4)&&cdl_get(message+4,8)==l->peer.id&&
+           cdl_get(message+12,8)==nonce&&cdl_get(message+20,8)==l->attempt&&message[28]<=1&&
+           message[29]<=CARBON_LAN_COUNTDOWN&&message[29]>=l->peer_phase&&(!message[29]||message[28])) {
+            int changed=!l->agreed||l->remote_ready!=message[28];
             l->remote_ready=message[28];l->agreed=1;l->last_peer=now;
+            l->peer_phase=message[29];
+            if(changed)cdl_proof_ready(l);
         }
         if(l->state==CARBON_LAN_ROOM&&(!l->last_send||now-l->last_send>=250)) {
             memcpy(message,"C3LR",4);cdl_put(message+4,l->id,8);cdl_put(message+12,nonce,8);
             cdl_put(message+20,l->attempt,8);message[28]=l->local_ready;
-            if(carbon_lan_session_send(c,l->session,message,29,1))l->last_send=now;
+            message[29]=l->race_phase;
+            if(carbon_lan_session_send(c,l->session,message,30,1)) {
+                l->last_send=now;
+                l->sent_ready=l->local_ready;
+            }
         }
     }
     if((l->state==CARBON_LAN_JOINING&&now>=l->deadline)||
-       (l->state==CARBON_LAN_ROOM&&now-l->last_peer>=5000)) {
-        cdl_peer_send(l,CDL_CANCEL);cdl_reset(c,l,"LAN join timed out; choose a game again.");
+       (l->state==CARBON_LAN_ROOM&&now-l->last_peer>=(l->race_phase?45000:5000))) {
+        cdl_peer_send(l,CDL_CANCEL);cdl_reset(c,l,"LAN join timed out; choose a game again.","loss");
     }
 }

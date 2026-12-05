@@ -9,8 +9,10 @@ production Win32 imports, including the native small-file cache.
 Cache-patch control: only 2/6 cached sidecars match versus 6/6, exit 1.
 Copied link manifest: old fixture link exits 1 (missing _speed_imports),
 relocated fixture link exits 0.
-No audio output; scratch only; exit 3 without assets.
+Two processes split native decodes. Scratch only, with no audio output.
+Exit 3 without assets.
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -149,9 +151,11 @@ static int decode(const uint8_t *p,size_t n) {
     free(pcm);decoded_frames+=samples;return 0;
 }
 int main(int argc,char **argv) {
-    CHECK(argc==6);game_dir=argv[1];int want=atoi(argv[4]),full=atoi(argv[5]);
+    CHECK(argc==6);game_dir=argv[1];int want=atoi(argv[4]),part=atoi(argv[5]);
+    CHECK(part>=0 && part<=2);
     const char *names[]={"COPSPEECH","UCAPAUDIO"},*extensions[]={"BIG","CSI","EVT","IDX"};
     const unsigned banks[]={716,6},expected[]={14063,72};
+    const unsigned expected_native[]={0,(expected[0]+1)/2+expected[1],expected[0]/2};
     X360MusicHandle handles[2][4]={0};unsigned served=0,native=0,streams=0,stereo=0,six=0;
     for(unsigned k=0;k<2;k++)for(unsigned kind=0;kind<4;kind++) {
         char path[4096];snprintf(path,sizeof path,"%s/SOUND/SPEECH/%s.%s",game_dir,names[k],extensions[kind]);
@@ -221,7 +225,9 @@ int main(int argc,char **argv) {
                     CHECK(x360music_seek(&handles[k][0],(int64_t)(off+at),0)==(int64_t)(off+at));
                     CHECK(x360music_read(&handles[k][0],part,edge)==edge && !memcmp(part,p+at,edge));
                 }
-                if(full){CHECK(!decode(p,n));native++;}
+                /* Alternate police clips between processes and keep UCAP together. */
+                int decode_part=k?1:1+(int)(streams%2);
+                if(part==decode_part){CHECK(!decode(p,n));native++;}
                 free(p);free(original);count++;streams++;
             }
         }
@@ -229,7 +235,8 @@ int main(int argc,char **argv) {
     }
     printf("SPEECH indexed=%u/14135 native_decoded=%u/14135 stereo=%u six=%u frames=%llu\n",
         streams,native,stereo,six,decoded_frames);
-    CHECK(streams==14135 && stereo==131 && six==8 && (!full || (native==14135 && six_decoded==8)));
+    CHECK(streams==14135 && stereo==131 && six==8);
+    CHECK(native==expected_native[part] && six_decoded==(part==1?8:0));
     free(G);return 0;
 }
 '''
@@ -348,24 +355,34 @@ def main():
         staged_output.symlink_to(output, target_is_directory=True)
         binary = imports.build(staged_output, folder, 'good')
 
-        def build(text):
-            (scratch / 'selected_speech.c').write_text(text)
-            command = ['clang', '-std=c11', '-D_DARWIN_C_SOURCE', '-O1', '-g', '-w',
-                       '-fsanitize=address,undefined', '-I', str(ROOT / 'runtime'), '-I', str(HERE),
-                       str(scratch / 'test.c'), str(scratch / 'decoder.c'),
-                       str(HERE / 'private_runtime/carbon_music.c'), '-o', str(scratch / 'test')]
-            r = subprocess.run(command, capture_output=True, text=True)
+        command = ['clang', '-std=c11', '-D_DARWIN_C_SOURCE', '-O1', '-g', '-w',
+                   '-fsanitize=address,undefined', '-I', str(ROOT / 'runtime'), '-I', str(HERE)]
+
+        def clang(*args):
+            r = subprocess.run([*command, *args], capture_output=True, text=True)
             assert r.returncode == 0, r.stderr[-2000:]
 
-        def run(want, full=0, **changes):
+        # The controls change the speech hook and share this decoder object.
+        decoder = scratch / 'decoder.o'
+        clang('-c', str(scratch / 'decoder.c'), '-o', str(decoder))
+
+        def build(text):
+            (scratch / 'selected_speech.c').write_text(text)
+            clang(str(scratch / 'test.c'), str(decoder),
+                  str(HERE / 'private_runtime/carbon_music.c'), '-o', str(scratch / 'test'))
+
+        def run(want, part=0):
             r = subprocess.run([str(scratch / 'test'), str(pc), str(console), str(scratch / 'image.bin'),
-                                str(want), str(full)], env=dict(env, **changes),
+                                str(want), str(part)], env=env,
                                capture_output=True, text=True, timeout=1800)
             print(r.stdout.strip(), r.stderr[-1200:].strip(), flush=True)
             return r
 
         build(production)
-        assert run(1, full=1).returncode == 0
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            runs = [pool.submit(run, 1, part) for part in (1, 2)]
+            for future in runs:
+                assert future.result().returncode == 0
         cache_patch = '            if(ok)ok=cs_memory_patch(rel,pc,b->side[kind],p->sizes[kind]);'
         assert production.count(cache_patch) == 1
         build(production.replace(cache_patch, '/* broken: cached PC metadata retained */'))
@@ -399,7 +416,7 @@ def main():
             if p.name != 'UCAPAUDIO.IDX':
                 (partial / p.name).symlink_to(p)
         imported(0, NFS_X360_FILES=str(partial.parents[1]))
-        print('PASS: 14135 native decodes using cached IDX, real six-channel UCAP, endian/cache controls and byte-identical PC fallbacks')
+        print('PASS: 14135/14135 native decodes using cached IDX, real six-channel UCAP, endian/cache controls and byte-identical PC fallbacks')
     return 0
 
 

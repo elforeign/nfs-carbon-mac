@@ -12,17 +12,33 @@
 #include <stdlib.h>
 #include <stdarg.h>
 
-enum { LAN_PEERS = 2, LAN_ALLOCS = 256 };
+enum { LAN_PEERS = 2, LAN_ALLOCS = 256, LAN_RACE_PACKET = 488, LAN_REPLAY_QUEUE = 64 };
+typedef struct {
+    uint64_t due;
+    unsigned size;
+    int reliable;
+    unsigned char bytes[LAN_RACE_PACKET];
+} CarbonLanReplay;
 typedef struct {
     int used, host, error, hello, roster, ack, connected;
     uint32_t gm, channel, memory, logger, clock, config, users, persona[2];
     uint32_t player[2], scratch, peer_ticket, allocations[LAN_ALLOCS];
+    uint32_t race_service, active_game, race_endpoint, race_players[2], racers[2], race_key;
+    unsigned replay_head,replay_count,script_peer,sent_state,received_state,reported_race,race_finalized;
+    CarbonLanReplay replay[LAN_REPLAY_QUEUE];
     unsigned allocated, reliable, unreliable;
     CarbonLanIdentity identity[2];
     char names[2][32], invitation[64];
 } CarbonLanSession;
 static CarbonLanSession lan_sessions[LAN_PEERS];
 static __thread CarbonLanSession *lan_active;
+
+static CarbonLanSession *lan_race_session(void) {
+    uint32_t service=M32(0x00BBA418);
+    for(unsigned i=0;service&&i<LAN_PEERS;++i)
+        if(lan_sessions[i].race_service==service)return &lan_sessions[i];
+    return NULL;
+}
 static int lan_real(void) {
     const char *value=getenv("NFS_LAN_REAL");
     return value&&!strcmp(value,"1");
@@ -144,7 +160,11 @@ void carbon_lan_memory(Cpu *c,void (*original)(Cpu *)) {
     if(!lan_active){original(c);return;}c->eax=lan_active->memory;c->esp+=4;
 }
 void carbon_lan_users(Cpu *c,void (*original)(Cpu *)) {
-    if(!lan_active){original(c);return;}c->eax=lan_active->users;c->esp+=4;
+    CarbonLanSession *s=lan_active;
+    /* 0081D830 formats the service status each tick. A LAN session has no
+     * rebroadcaster; the +34 query on this service returns null. */
+    if(!s&&M32(c->esp)==0x0081D86D)s=lan_race_session();
+    if(!s){original(c);return;}c->eax=s->users;c->esp+=4;
 }
 void carbon_lan_config(Cpu *c,void (*original)(Cpu *)) {
     if(!lan_active){original(c);return;}c->eax=lan_active->config;c->esp+=4;
@@ -313,6 +333,227 @@ static int lan_link_ready(Cpu *c) {
     M8(lan_active->channel+0xED)=arg(c,0)!=0;RET(0,1);
 }
 
+/* PC GameManager's game interface (00A234D8) hands the FE an IPlayer
+ * descriptor at +30. The two invited players supply the same identity and
+ * local/remote distinction without creating an online account connection. */
+static int lan_race_player(Cpu *c) {RET(M32(c->ecx+4),0);}
+static int lan_race_player_by_id(Cpu *c) {
+    uint32_t id=arg(c,1);  /* PC GameManager 00956190 takes an ID by value. */
+    for(unsigned i=0;i<2;++i) {
+        uint32_t player=M32(c->ecx+4+4*i);
+        if(M32(player+4)==id)RET(player,2);
+    }
+    RET(0,2);
+}
+static int lan_race_player_by_name(Cpu *c) {
+    const char *name=gptr(arg(c,0));
+    for(unsigned i=0;name&&i<2;++i) {
+        uint32_t player=M32(c->ecx+4+4*i);
+        if(!strcmp(gptr(player+0x10),name))RET(player,1);
+    }
+    RET(0,1);
+}
+static int lan_race_player_name(Cpu *c) {RET(c->ecx+0x10,0);}
+static int lan_race_player_id(Cpu *c) {
+    uint32_t out=arg(c,0);
+    M32(out)=0x009F4DC0;M32(out+4)=M32(c->ecx+4);RET(out,1);
+}
+static int lan_race_player_local(Cpu *c) {RET(M32(c->ecx+8),0);}
+
+static unsigned lan_race_type(const unsigned char *bytes,unsigned size,uint32_t racer) {
+    if(size<12||size>LAN_RACE_PACKET-4||bytes[0]||bytes[1]||bytes[2])return 0;
+    unsigned type=bytes[3];
+    unsigned offset=4;  /* OLMSGType_CarState */
+    if(type==0xD||type==0xE) {
+        /* 00825960 / 00825AD0 write the finish status before the ID. */
+        if(size!=12||bytes[4]||bytes[5]||bytes[6]||
+           (bytes[7]!=1&&bytes[7]!=11&&bytes[7]!=12))return 0;
+        offset=8;
+    }else if(type!=6)return 0;
+    uint32_t id=(uint32_t)bytes[offset]<<24|(uint32_t)bytes[offset+1]<<16|
+                (uint32_t)bytes[offset+2]<<8|bytes[offset+3];
+    return id==racer?type:0;
+}
+
+static int lan_race_send(Cpu *c) {
+    CarbonLanSession *s=lan_race_session();
+    unsigned size=arg(c,1);
+    const unsigned char *data=G+arg(c,0);
+    if(!s||s->race_endpoint!=c->ecx||s->error||!s->roster)RET(0,3);
+    unsigned type=lan_race_type(data,size,(uint32_t)s->identity[0].id);
+    if(!type)RET(0,3);
+    uint32_t buffer=s->scratch+0x1000;
+    memcpy(G+buffer,"C3GN",4);memcpy(G+buffer+4,data,size);
+    CarbonLanSession *previous=lan_active;
+    lan_active=s;
+    uint32_t result=lan_call(c,0x0095F520,s->channel,5,buffer,(uint32_t)size+4,0u,(uint32_t)!!arg(c,2),0u);
+    lan_active=previous;
+    if(diag_on&&!result&&(type!=6||!s->sent_state)) {
+        if(type==6)s->sent_state=1;
+        diag_event("CARBON LAN race send type=%02X bytes=%u",type,size);
+    }
+    RET(result,3);
+}
+
+uint32_t carbon_lan_session_launch(Cpu *c,unsigned handle) {
+    if(!handle||handle>LAN_PEERS)return 0;
+    CarbonLanSession *s=&lan_sessions[handle-1];
+    if(!s->roster||s->error||M32(0x00A99BBC)!=3||M32(0x00BBA418)||!M32(0x00BBA410))return 0;
+    lan_active=s;
+    /* The room uses one retail Quick Race event and a stock RX-8 for both
+     * peers. Read the race mode from the event before filling the attributes. */
+    uint32_t event_text=s->scratch+0xA40,car_text=event_text+16;
+    strcpy(gptr(event_text),"tn.3.1");strcpy(gptr(car_text),"rx8");
+    uint32_t event=lan_call(c,0x004609B0,0,1,event_text);
+    uint32_t car=lan_call(c,0x004609B0,0,1,car_text);
+    uint32_t race_db=M32(0x00A9828C);
+    uint32_t definition=race_db?lan_call(c,0x0061BEF0,race_db,1,event):0;
+    if(!definition){lan_active=NULL;return 0;}
+    uint32_t mode=lan_call(c,0x006136A0,definition,0);
+    if(mode>1) {
+        if(diag_on)diag_event("CARBON LAN event %08X has unsupported native mode %u",event,mode);
+        lan_active=NULL;return 0;
+    }
+    lan_call(c,0x00832170,0,1,0u);        /* game_type */
+    lan_call(c,0x00832190,0,1,mode);      /* game_mode */
+    lan_call(c,0x00832210,0,1,1u);        /* length: one lap */
+    lan_call(c,0x008321F0,0,1,2u);        /* max_online_player */
+    lan_call(c,0x00832230,0,1,0u);        /* reverse */
+    lan_call(c,0x00832250,0,1,1u);        /* collision_detection */
+    lan_call(c,0x00829300,0,1,event);     /* race_type_* for the selected mode */
+    uint32_t selected=lan_call(c,0x008296F0,0,0);
+    if(diag_on)diag_event("CARBON LAN attributes event=%08X selected=%08X mode=%u car=%08X",event,selected,mode,car);
+    if(selected!=event){lan_active=NULL;return 0;}
+
+    uint32_t service=lan_alloc(s,0x44),game=lan_alloc(s,0x114);
+    uint32_t endpoint=lan_object(s,12,32),car_data=lan_alloc(s,0xC8C);
+    for(unsigned i=0;i<2&&!s->error;++i)s->race_players[i]=lan_object(s,0x30,8);
+    if(s->error){lan_active=NULL;return 0;}
+
+    for(unsigned i=0;i<2;++i) {
+        uint32_t player=s->race_players[i];
+        M32(player+4)=(uint32_t)s->identity[i].id;M32(player+8)=i==0;
+        M32(endpoint+4+4*i)=player;
+        strcpy(gptr(player+0x10),s->names[i]);
+        lan_method(player,0xC,lan_race_player_name,"LAN racer name");
+        lan_method(player,0x14,lan_race_player_id,"LAN racer identity");
+        lan_method(player,0x1C,lan_race_player_local,"LAN local racer");
+    }
+    lan_method(endpoint,0x30,lan_race_player,"LAN active game's local racer");
+    lan_method(endpoint,0x40,lan_race_player_by_name,"LAN active game racer by name");
+    lan_method(endpoint,0x44,lan_race_player_by_id,"LAN active game racer by ID");
+    lan_method(endpoint,0x60,lan_race_send,"LAN native race packet");
+    s->race_service=service;s->active_game=game;s->race_endpoint=endpoint;s->race_key=event;
+    M32(service)=0x009F5148;M32(service+4)=game;M32(0x00BBA418)=service;
+    lan_call(c,0x00834940,game,1,endpoint);
+    lan_call(c,0x008280A0,game,1,s->race_players[1]);
+    M32(game+0x110)=3;
+
+    /* 00831710 and 00831380 normally insert these nodes after online
+     * connection and player-car exchange. Both LAN peers already have the
+     * roster and the agreed stock car. The retail loader owns these nodes. */
+    M32(car_data)=car;
+    M32(car_data+0x828)=(uint32_t)s->identity[1].id;
+    M32(car_data+0x82C)=(uint32_t)s->identity[1].id;
+    M32(car_data+0x830)=car;
+    M32(car_data+0xC88)=s->host?2:1;
+    strcpy(gptr(car_data+0xC64),s->names[1]);
+    for(unsigned i=0;i<2;++i) {
+        uint32_t racer=lan_call(c,0x00477230,0,2,0x47Cu,8u);
+        if(!racer){s->error=1;break;}
+        s->racers[i]=racer;
+        if(i==0) {
+            lan_call(c,0x00830EC0,racer,6,(uint32_t)s->identity[0].id,0u,(uint32_t)s->identity[0].id,
+                     s->race_players[0]+0x10,car_data,0u);
+            M32(racer+0x474)=s->host?1:2;
+        }else {
+            lan_call(c,0x00830D40,racer,2,1u,car_data);
+            M32(racer+0x3C)=0;  /* Stock car without a customization block. */
+        }
+        uint32_t tail=M32(game+0xC);
+        M32(tail)=racer+4;M32(racer+4)=game+8;M32(racer+8)=tail;M32(game+0xC)=racer+4;
+        M32(game+0x44+4*i)=1;
+        uint32_t lobby_player=lan_call(c,0x00828910,game,0);
+        if(i==0&&lobby_player)M32(lobby_player+0x28)=racer;
+    }
+    if(!s->error) {
+        if(diag_on)diag_event("CARBON LAN loading event=%08X active=%08X service=%08X peers=2",event,game,service);
+        /* The room's 0057CFD0 sends StartLoading reason 1 for a normal
+         * start. Reason 6 selects the career event path with its AI grid. */
+        lan_call(c,0x00831B60,game,1,1u);
+    }
+    lan_active=NULL;
+    return s->error?0:event;
+}
+
+int carbon_lan_session_loaded(unsigned handle) {
+    uint32_t flow=M32(0x00A99BBC);
+    /* 00768D3A marks the world ready while flow is still 5. Its next
+     * state waits for the native online countdown before allowing flow 6. */
+    return handle&&handle<=LAN_PEERS&&lan_sessions[handle-1].active_game&&
+        (flow==5||flow==6)&&M32(0x00B74DD0)==4;
+}
+
+int carbon_lan_session_start(Cpu *c,unsigned handle) {
+    if(!carbon_lan_session_loaded(handle))return 0;
+    uint32_t message=lan_sessions[handle-1].scratch+0x200;
+    /* StartRaceSyncBegin decodes the sender's clock and countdown delay
+     * into these fields. LAN rendezvous uses each peer's native clock. */
+    M32(message+0x828)=lan_call(c,0x0081C820,0,0);
+    MF32(message+0x82C)=3.0f;
+    lan_call(c,0x0081D9B0,message,0);
+    return M32(0x00B74DD0)==5;
+}
+
+void carbon_lan_session_script_peer(unsigned handle) {
+    if(handle&&handle<=LAN_PEERS)lan_sessions[handle-1].script_peer=1;
+}
+
+unsigned carbon_lan_session_racers(unsigned handle,uint32_t info[2]) {
+    if(!handle||handle>LAN_PEERS)return 0;
+    CarbonLanSession *s=&lan_sessions[handle-1];
+    uint32_t race=M32(0x00A98284);
+    if(diag_on&&race&&M32(0x00A99BBC)==6&&!s->reported_race) {
+        s->reported_race=1;
+        diag_event("CARBON LAN simulation racers=%u mode=%u started=%u event=%08X",
+            M32(race+0x6A08),M32(race+0x6A18),M32(race+0x6A14),M32(race+0x6A1C));
+    }
+    if(!s->active_game||s->active_game!=M32(0x00BBA41C)||!race||M32(race+0x6A08)!=2||
+       !M32(race+0x6A14)||M32(0x00A99BBC)!=6)return 0;
+    uint32_t event=M32(race+0x6A1C),attributes=event?M32(event+4):0;
+    if(!attributes||M32(attributes+0x14)!=s->race_key)return 0;
+    if(!s->racers[0]||!s->racers[1])return 0;
+    for(unsigned i=0;i<2;++i) {
+        uint32_t slot=M32(s->racers[i]+0x46C);
+        if(M32(s->racers[i]+0xC)!=(uint32_t)s->identity[i].id||slot>=2)return 0;
+        info[i]=race+0x18+slot*0x384;
+        if(!M32(info[i])||M32(info[i]+0x28)!=slot)return 0;
+    }
+    return info[0]!=info[1]&&M32(info[0])!=M32(info[1]);
+}
+
+int carbon_lan_session_results(unsigned handle) {
+    return handle&&handle<=LAN_PEERS&&lan_sessions[handle-1].race_finalized;
+}
+
+static void lan_race_finalize(Cpu *c,CarbonLanSession *s,unsigned handle) {
+    if(s->race_finalized||!s->race_service||M32(0x00B74DD0)!=7)return;
+    uint32_t info[2];
+    if(!carbon_lan_session_racers(handle,info)||!M8(info[0]+0x46)||!M8(info[1]+0x46))return;
+    s->race_finalized=1;
+    /* PC RaceResults (0x11, 00830540) imports server timing before it sorts
+     * the simulation slots and releases the post-race manager. LAN already
+     * owns the completed simulation timings for both admitted drivers. */
+    uint32_t race=M32(0x00A98284);
+    M8(race+0xBFBC)=1;
+    for(unsigned i=0;i<8;++i)M32(s->race_service+0x24+4*i)=UINT32_MAX;
+    for(unsigned i=0;i<2;++i)M32(s->race_service+0x24+4*i)=M32(info[i]+0x28);
+    lan_call(c,0x0081D750,s->race_service,0);
+    uint32_t callback=M32(s->active_game+0xA0);
+    if(callback)lan_call(c,M32(M32(callback)),callback,1,0u);
+    else M8(s->active_game+0xC4)=1;
+}
+
 static int lan_activate(Cpu *c,CarbonLanSession *s) {
     /* Local activation completes the service callback after roster agreement.
      * Use the native transition and activated-member list, not just a host
@@ -476,6 +717,53 @@ static int lan_decode(Cpu *c,CarbonLanSession *s,uint32_t data,unsigned length) 
     return !s->error;
 }
 
+static void lan_race_receive(Cpu *c,CarbonLanSession *s,uint32_t data,unsigned size,int reliable) {
+    const unsigned char *bytes=G+data+4;
+    unsigned type=lan_race_type(bytes,size-4,(uint32_t)s->identity[1].id);
+    if(!type||(type!=6&&!reliable))return;
+    if(s->active_game&&s->active_game==M32(0x00BBA41C)&&M32(0x00A99BBC)==6) {
+        if(diag_on&&(type!=6||!s->received_state)) {
+            if(type==6)s->received_state=1;
+            diag_event("CARBON LAN race receive type=%02X bytes=%u",type,size-4);
+        }
+        lan_call(c,0x00829D00,0,3,(uint32_t)s->identity[1].id,data+4,(uint32_t)size-4);
+    }else if(s->script_peer) {
+        /* The diagnostic peer follows the local driver's native samples
+         * at a fixed delay. The host still receives through CommUDP and
+         * Carbon's remote-car and racer-finished handlers. */
+        if(s->replay_count==LAN_REPLAY_QUEUE) {
+            if(type==6||s->replay[s->replay_head].bytes[7]!=6)return;
+            s->replay_head=(s->replay_head+1)%LAN_REPLAY_QUEUE;
+            --s->replay_count;
+        }
+        unsigned tail=(s->replay_head+s->replay_count)%LAN_REPLAY_QUEUE;
+        CarbonLanReplay *sample=&s->replay[tail];
+        sample->due=host_ticks()/1000000+750;
+        sample->size=size;sample->reliable=reliable;
+        memcpy(sample->bytes,G+data,size);
+        uint32_t id=(uint32_t)s->identity[0].id;
+        unsigned offset=type==6?8:12;
+        for(unsigned i=0;i<4;++i)sample->bytes[offset+i]=(unsigned char)(id>>(24-8*i));
+        if(type==0xD)sample->bytes[7]=0xE;
+        ++s->replay_count;
+    }
+}
+
+static void lan_race_replay(Cpu *c,CarbonLanSession *s) {
+    uint64_t now=host_ticks()/1000000;
+    while(s->replay_count&&s->replay[s->replay_head].due<=now) {
+        CarbonLanReplay *sample=&s->replay[s->replay_head];
+        uint32_t buffer=s->scratch+0x1000;
+        memcpy(G+buffer,sample->bytes,sample->size);
+        if(lan_call(c,0x0095F520,s->channel,5,buffer,(uint32_t)sample->size,0u,(uint32_t)sample->reliable,0u)!=0)
+            break;
+        if(diag_on&&sample->bytes[7]==0xE)
+            diag_event("CARBON LAN scripted peer sent native RacerFinished");
+        s->replay_head=(s->replay_head+1)%LAN_REPLAY_QUEUE;
+        --s->replay_count;
+    }
+}
+
 static void lan_packets(Cpu *c,CarbonLanSession *s) {
     if(M32(s->scratch+0xF00))return;
     uint32_t packet=s->scratch+0xC00;
@@ -488,6 +776,10 @@ static void lan_packets(Cpu *c,CarbonLanSession *s) {
         if(M8(packet+8))lan_decode(c,s,packet+9,size-1);
         else {
             if(!s->roster){s->error=1;break;}
+            if(size>=5&&!memcmp(G+packet+9,"C3GN",4)) {
+                lan_race_receive(c,s,packet+9,size-1,kind==4);
+                continue;
+            }
             /* A lobby caller retrieves the last game payload with receive(). */
             memcpy(G+s->scratch+0x1200,G+packet+9,size-1);
             M32(s->scratch+0xF00)=size-1;M32(s->scratch+0xF04)=kind==4;
@@ -521,6 +813,8 @@ int carbon_lan_session_tick(Cpu *c,unsigned handle) {
         lan_call(c,0x00955FD0,s->gm,1,0u);s->ack=1;
     }
     if(s->connected)lan_packets(c,s);
+    if(s->active_game)lan_race_finalize(c,s,handle);
+    if(s->script_peer&&s->replay_count)lan_race_replay(c,s);
     int result=s->error?-1:s->roster;lan_active=NULL;return result;
 }
 
@@ -543,6 +837,10 @@ unsigned carbon_lan_session_receive(unsigned handle,void *bytes,unsigned capacit
 void carbon_lan_session_close(Cpu *c,unsigned handle) {
     if(!handle||handle>LAN_PEERS)return;
     CarbonLanSession *s=&lan_sessions[handle-1];if(!s->used)return;lan_active=s;
+    if(s->race_service&&M32(0x00BBA418)==s->race_service) {
+        if(M32(0x00BBA41C)==s->active_game)lan_call(c,0x00834A60,s->active_game,0);
+        M32(0x00BBA418)=0;
+    }
     uint32_t link=s->channel?M32(s->channel+0xC):0;
     if(link)lan_call(c,0x0098B740,0,1,link);
     for(unsigned off=0x10;s->channel&&off<=0x14;off+=4) {

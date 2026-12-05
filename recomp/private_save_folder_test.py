@@ -36,6 +36,9 @@ ROOT_DRIVER = r'''
 #include <string.h>
 #include <sys/stat.h>
 #include "game_select.h"
+#if NFS_GAME == NFS_GAME_PRIVATE
+static const char *world_choice_profile(void) { return NULL; }
+#endif
 ROOT_FUNCTION
 int main(int argc,char **argv) {
  if(argc!=2 || strcmp(userdata_dir(),argv[1])) return 1;
@@ -235,7 +238,8 @@ def main():
         env.pop('BOOT_USERDATA', None)
         env.pop('NFS_TEST_CARBON_MW_SAVES', None)
         env.pop('CADD_BONUS', None)
-        for variant, root_source in [('good', root), ('shared-root', root.replace('%s/Carbon', '%s').replace('NFSMW-port/Carbon', 'NFSMW-port'))]:
+        for variant, root_source in [('good', root), ('shared-root', root.replace('if (!profile) profile = "Carbon";', 'if (!profile) profile = "";'))]:
+            assert variant == 'good' or root_source != root
             (tmp/'root.c').write_text(ROOT_DRIVER.replace('ROOT_FUNCTION', root_source))
             for game in (1, 2):
                 exe = tmp/f'root-{variant}-{game}'

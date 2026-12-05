@@ -15,6 +15,8 @@ At 150 m the old cull gives 0 against stock's 1. Reach samples at
 150/175/195/200 m now match stock: 1/.9375/.1975/0.
 At noon the tunnel fixture gains 9.1324 code values (1x and 4x);
 the ordinary street record control gains 0.
+MW BGRA8 overlap on a 153/255 surface: 255/255 clipped to 246/255.
+MW mask edge, shaded/nearby: 6/89 with the old coverage to 97/96.
 """
 from pathlib import Path
 import ast
@@ -37,6 +39,7 @@ def shader(source, name):
 HARNESS = r'''
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -54,6 +57,12 @@ static const char *diag_dir="/tmp",*variant="";
 static int proof_due;
 int postfx_look_listed(const char *v){return proof_due;}
 int postfx_look_variant(const char *v){return !strcmp(v,variant);}
+int render_gbuffer_on, render_gbuffer_compact;
+int rt_bounce_enabled(void){return 0;}
+id<MTLTexture> render_gbuffer_for_scene(id<MTLTexture> color,id<MTLTexture> depth){return nil;}
+void render_gbuffer_capture_scene(id<MTLTexture> surface,id<MTLTexture> depth,id<MTLTexture> samples,
+                                  const uint32_t rect[4],const float projection[4],id<MTLTexture> scene){}
+void render_gbuffer_capture_roadmask(void){}
 #define diag_event(...) ((void)0)
 #define gpt_render(...) ((void)0)
 #define gpt_name(...) ((void)0)
@@ -61,6 +70,7 @@ uint64_t diag_current_frame(void){return 0;}
 static int diag_shot_due(uint64_t n){return proof_due;}
 static float lamp_level=1;
 float carbon_dn_lamps_level(void){return lamp_level;}
+float carbon_daynight_night(void){return 1;}
 typedef struct {id<MTLTexture> tex,ms;int stale;} RenderTex;
 static RenderTex world,depth;
 static id<MTLTexture> mask;
@@ -108,11 +118,18 @@ static void read_pixels(void){
  [world.tex getBytes:pixels bytesPerRow:256*4 fromRegion:MTLRegionMake2D(0,0,256,128) mipmapLevel:0];
 }
 static double luma(unsigned x){unsigned char *p=pixels+4*(64*256+x);return .2126*p[0]+.7152*p[1]+.0722*p[2];}
+static void frame_digest(unsigned samples){
+ unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+ CC_SHA256(pixels,sizeof pixels,hash);
+ printf("Carbon samples=%u RGBA SHA-256 ",samples);
+ for(unsigned i=0;i<sizeof hash;i++)printf("%02x",hash[i]);
+ putchar('\n');
+}
 int main(int argc,char **argv){@autoreleasepool{
  if(argc>1)diag_dir=argv[1];
  mtl=MTLCreateSystemDefaultDevice();if(!mtl)return 3;
  id<MTLCommandQueue> queue=[mtl newCommandQueue];
- setenv("NFS_CARBON_LAMPLIGHT","off",1);carbon_lamplight_init();CHECK(!carbon_lamplight_on);carbon_lamplight_apply();CHECK(!lookups&&!carbon_lamplight_library&&!carbon_lamps);
+ setenv("NFS_CARBON_LAMPLIGHT","off",1);carbon_lamplight_init();CHECK(!carbon_lamplight_on);carbon_lamplight_apply();CHECK(!lookups&&!lamp_pool_library[0]&&!lamp_pool_library[1]&&!lamp_pool_library[2]&&!carbon_lamps);
  M32(0xA99BBC)=6;M32(0xAB04F4)=1;M32(0xAB04F8)=2;M32(0xB4AF90)=0x3000;
  for(unsigned i=0;i<4;i++)MF32(0x3000+20*i)=1;
  MF32(0x3040)=1.0f/3;MF32(0x3054)=1;MF32(0x3068)=10000.0f/9999;MF32(0x3078)=-10000.0f/9999;
@@ -132,6 +149,7 @@ int main(int argc,char **argv){@autoreleasepool{
    carbon_lamplight_on=1;carbon_lamplight_shift=shifted;cmd=[queue commandBuffer];clear_targets();carbon_lamplight_apply();read_pixels();
    measured[shifted]=(luma(128)-base[0])-(luma(208)-base[1]);
    CHECK(pixels[4*(64*256+128)+3]==94);
+   if(!shifted)frame_digest(samples);
   }
   printf("samples=%u local_gain=%.6f shifted_control=%.6f\n",samples,measured[0],measured[1]);CHECK(measured[0]>=8);CHECK(measured[1]<2);
   carbon_lamplight_warm=1;carbon_lamps_signature=0;
@@ -163,7 +181,7 @@ int main(int argc,char **argv){@autoreleasepool{
  }
  // Authored linear record; independent double-precision XYZ reference.
  M32(0x200c)=158|(204<<8)|(240<<16);carbon_lamps_signature=0;
- CarbonLampParams colour={0};unsigned colour_overflow=0;
+ LampPoolParams colour={0};unsigned colour_overflow=0;
  CHECK(carbon_lamplight_select(0x3000,1,&colour,&colour_overflow)==1);
  float near_red=colour.lamps[0].rgb[0];
  MF32(0x3038)=-8;
@@ -209,7 +227,7 @@ int main(int argc,char **argv){@autoreleasepool{
  M32(0x101c)=32;
  for(unsigned i=0;i<32;i++){uint32_t r=0x2000+96*i;memset(guest+r,0,96);M8(r+4)=2;M8(r+7)=1;M32(r+0xc)=0xffffff;MF32(r+0x10)=i;MF32(r+0x18)=8;MF32(r+0x1c)=25;MF32(r+0x30)=10;strcpy((char *)guest+r+0x3e,"STREET_fixture");}
  M8(0x2000+96*30+7)=0;MF32(0x2000+96*31+0x1c)=NAN;
- CarbonLampParams selection={0};unsigned overflow=0;carbon_lamplight_shift=0;
+ LampPoolParams selection={0};unsigned overflow=0;carbon_lamplight_shift=0;
  CHECK(carbon_lamplight_select(0x3000,1,&selection,&overflow)==24);CHECK(overflow==6&&carbon_lamps_count==30);
  CHECK(selection.lamps[0].position[0]==0&&selection.lamps[23].position[0]==23);
  // Real sidecar blit must accept the production half-size receiver mask.
@@ -228,6 +246,120 @@ int main(int argc,char **argv){@autoreleasepool{
 '''
 
 
+def mw_pool_fixture(path, shaders, shared):
+    # A normalized scene target used to limit multiplicative source RGB to
+    # one. Exercise the MW tile read on the same Metal pass and format.
+    prelude = HARNESS.split('// Broken control source:', 1)[0]
+    prefix = prelude + shaders + '\n#define NFS_GAME 1\n#define NFS_GAME_MW 1\n#define NFS_GAME_PRIVATE 2\n'
+    prefix += 'static const char *render_contact_source(int reference) { return contact; }\n'
+    mw = (ROOT / 'runtime/lamp_pools.m').read_text()
+    receiver_start = mw.index('static id<MTLTexture> receiver_mask(')
+    receiver = mw[receiver_start:mw.index('\n}', receiver_start)+3]
+    prefix += '''
+static id<MTLTexture> full_receiver, legacy_receiver;
+static id<MTLTexture> render_ssao_coverage(id<MTLTexture> depth, int full_view) {
+    (void)depth; (void)full_view; return legacy_receiver;
+}
+'''
+    prefix += receiver
+    body = r'''
+#include <assert.h>
+int main(int argc, char **argv) { @autoreleasepool {
+    mtl = MTLCreateSystemDefaultDevice();
+    if (!mtl) return 3;
+    id<MTLCommandQueue> queue = [mtl newCommandQueue];
+    int bright=argc>1 && !strcmp(argv[1],"bright");
+    int wedge=argc>1 && !strcmp(argv[1],"wedge");
+    int legacy=argc>2;
+    const unsigned width=128, height=64;
+    MTLTextureDescriptor *target = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                     width:width height:height mipmapped:NO];
+    target.usage = MTLTextureUsageRenderTarget;
+    target.storageMode = MTLStorageModeShared;
+    id<MTLTexture> scene = [mtl newTextureWithDescriptor:target];
+    target.pixelFormat = MTLPixelFormatDepth32Float;
+    target.usage |= MTLTextureUsageShaderRead;
+    target.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> z = [mtl newTextureWithDescriptor:target];
+    target.pixelFormat = MTLPixelFormatR8Unorm;
+    target.usage = MTLTextureUsageShaderRead;
+    target.storageMode = MTLStorageModeShared;
+    id<MTLTexture> cover = [mtl newTextureWithDescriptor:target];
+    uint8_t white[width*height];
+    memset(white, 255, sizeof white);
+    if(wedge)for(unsigned y=0;y<height;++y)memset(white+y*width+56,0,11);
+    [cover replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 withBytes:white bytesPerRow:width];
+    legacy_receiver=cover;
+    cmd = [queue commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture=scene;
+    rp.colorAttachments[0].loadAction=MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction=MTLStoreActionStore;
+    float background=bright?.60f:6.f/255;
+    rp.colorAttachments[0].clearColor=MTLClearColorMake(background,background,background,1);
+    rp.depthAttachment.texture=z;
+    rp.depthAttachment.loadAction=MTLLoadActionClear;
+    rp.depthAttachment.storeAction=MTLStoreActionStore;
+    rp.depthAttachment.clearDepth=(1-.5/20)/(1-.5/500);
+    id<MTLRenderCommandEncoder> e = [cmd renderCommandEncoderWithDescriptor:rp];
+    [e endEncoding];
+    LampPoolParams k = {0};
+    memcpy(k.proj, (float[]){1,1,.5,500}, sizeof k.proj);
+    memcpy(k.size, (float[]){1.f/width,1.f/height,0,0}, sizeof k.size);
+    memcpy(k.rect, (float[]){0,0,1,1}, sizeof k.rect);
+    memcpy(k.bounds, (float[]){.5f/width,.5f/height,1-.5f/width,1-.5f/height}, sizeof k.bounds);
+    memcpy(k.tune, (float[]){1,8192.f/314.159265359f,.73f,!legacy}, sizeof k.tune);
+    k.lamps[0] = (LampPoolLight){.position={0,0,12,484},.rgb={1,1,1,.85f},.range={170,18,121,0}};
+    const uint32_t rect[] = {0,0,width,height};
+    id<MTLRenderPipelineState> pso = lamp_pool_pipeline(scene.pixelFormat, 1);
+    assert(pso);
+    lamp_pool_draw(pso, scene, z, receiver_mask(z,1,legacy), rect, &k);
+    [cmd commit]; [cmd waitUntilCompleted];
+    assert(cmd.status==MTLCommandBufferStatusCompleted);
+    uint8_t sample[4];
+    [scene getBytes:sample bytesPerRow:4 fromRegion:MTLRegionMake2D(width/2,height/2,1,1) mipmapLevel:0];
+    if(wedge){
+        uint8_t nearby[4];
+        [scene getBytes:nearby bytesPerRow:4 fromRegion:MTLRegionMake2D(width/2+4,height/2,1,1) mipmapLevel:0];
+        printf("MW BGRA8 mask edge %u/%u\n",sample[1],nearby[1]);
+        return nearby[1]<50 || abs(sample[1]-nearby[1])>.05f*nearby[1];
+    }
+    if(bright){
+        printf("MW BGRA8 overlap %u/255 (background 153/255)\n",sample[1]);
+        return sample[1]>=250;
+    }
+    printf("MW BGRA8 lamp %u/255 (unlit 6/255)\n", sample[1]);
+    return sample[1] < 50;
+}}
+'''
+    old = shared.replace(',float4 scene [[color(0)]]','').replace('return scene;"', 'return float4(0);"')
+    fetch = r'"return lamp_pool_colour(scene,lux,cover,c);}\n"'
+    multiply = ('"float knee=c.k.tune.z;float light=knee*(1-exp(-lux/knee))*c.k.tune.y;"\n'
+                r'"return float4(c.lamps[0].rgb.xyz*(light*cover),0);}\n"')
+    assert old.count(fetch) == 1
+    old = old.replace(fetch, multiply)
+    old = old.replace('#if !defined(NFS_GAME) || NFS_GAME == NFS_GAME_PRIVATE\n        d.colorAttachments',
+                      '#if 1\n        d.colorAttachments')
+    measured = []
+    for name, source, expected in (('mw-pool', shared, 0), ('mw-blend-control', old, 1)):
+        code, exe = path / (name + '.m'), path / name
+        code.write_text(prefix + source + body)
+        build = subprocess.run(['clang', '-I', str(ROOT / 'runtime'), '-I', str(ROOT / 'recomp'), '-O1', '-w', '-fobjc-arc',
+                                str(code), '-framework', 'Foundation', '-framework', 'Metal', '-o', str(exe)],
+                               capture_output=True, text=True)
+        assert build.returncode == 0, build.stderr[-4000:]
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=45)
+        assert run.returncode == expected, run.stdout + run.stderr
+        measured.append(f'{name}: {run.stdout.strip()}')
+        if name == 'mw-pool':
+            for args, status in ((['bright', 'legacy'], 1), (['bright'], 0),
+                                 (['wedge', 'legacy'], 1), (['wedge'], 0)):
+                run = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=45)
+                assert run.returncode == status, run.stdout + run.stderr
+                measured.append(f"{name} {' '.join(args)}: {run.stdout.strip()}")
+    return '\n'.join(measured) + '\n'
+
+
 def main():
     if not (ROOT / 'recomp/out/carbon-base/image.json').is_file():
         print('SKIP private lamplight: private image absent')
@@ -235,10 +367,18 @@ def main():
     feature = json.loads((PRIVATE / 'features/lamplight.json').read_text())
     assert feature['staged_sources']['carbon_lamplight.h'] == 'carbon_lamplight.h'
     post = (ROOT / 'runtime/render_post.m').read_text()
-    ao = (PRIVATE / 'carbon_ao.h').read_text()
     production = (PRIVATE / 'carbon_lamplight.h').read_text()
+    shared = (ROOT / 'runtime/lamp_pools.h').read_text()
+    shader_source = shared[shared.index('static const char *lamp_pool_shader ='):]
+    carbon = shader_source.split('\n#else\n', 1)[0] + ';\n'
+    carbon = re.sub(r'#if defined\(NFS_GAME\) && NFS_GAME == NFS_GAME_MW\n.*?\n#endif\n', '', carbon, flags=re.S)
+    assert hashlib.sha256(shader(carbon, 'lamp_pool_shader').encode()).hexdigest() == '4ced1b77fe7037d77364e4e7335ac3148999929c0ba67d5ce3a46da06d867a32'
+    assert hashlib.sha256(shader(shared, 'lamp_pool_vertex').encode()).hexdigest() == '88c51bc22f3ad91392ff238e40b26a6e7b66b226c487983725cc657c44c19462'
+    original_multiply = 'float4(scene.rgb*(1+c.lamps[0].rgb.xyz*(light*cover)),scene.a)'
+    assert original_multiply in shared
+    assert hashlib.sha256(original_multiply.encode()).hexdigest() == '574d57b4a12dd88159f1a5314a87ad0694d5bac32aaa2d4413dd5d258559f36b'
+    production = production.replace('#include "lamp_pools.h"', shared)
     shaders = 'static const char *contact=' + json.dumps(shader(post, 'ssao_legacy_src')) + ';\n'
-    shaders += 'static const char *carbon_ao_vertex=' + json.dumps(shader(ao, 'carbon_ao_vertex')) + ';\n'
     source = HARNESS.replace('SHADERS', shaders).replace('PRODUCTION', production)
     with tempfile.TemporaryDirectory(prefix='private-lamplight-') as directory:
         path = Path(directory)
@@ -253,6 +393,8 @@ def main():
         if run.returncode == 3:
             return 3
         assert run.returncode == 0, run.stderr[-3000:]
+        measured = mw_pool_fixture(path, shaders, shared)
+        print(measured, end='')
         broken = production.replace('lighting_colour_adapt(lamp.rgb);', '/* missing adaptation */')
         assert broken != production
         (path / 'fixture.m').write_text(HARNESS.replace('SHADERS', shaders).replace('PRODUCTION', broken))
@@ -262,7 +404,7 @@ def main():
         assert control.returncode == 1
         assert 'dxy<.003' in control.stderr, control.stderr
         print('BROKEN production without adaptation (rejected):', control.stdout.strip().splitlines()[-1])
-        unadapted = production.replace('lighting_colour_white(CARBON_LAMP_WARM_K,w);', 'planck_white_unadapted(CARBON_LAMP_WARM_K,w);')
+        unadapted = production.replace('lighting_colour_white(LAMP_POOL_WARM_K,w);', 'planck_white_unadapted(LAMP_POOL_WARM_K,w);')
         assert unadapted != production
         (path / 'fixture.m').write_text(HARNESS.replace('SHADERS', shaders).replace('PRODUCTION', unadapted))
         warm_build = subprocess.run(['clang', '-I', str(PRIVATE), '-I', str(ROOT / 'runtime'), '-O1', '-w', '-fobjc-arc', str(path / 'fixture.m'), '-framework', 'Foundation', '-framework', 'Metal', '-o', str(path / 'warm')], capture_output=True, text=True)
@@ -282,7 +424,7 @@ def main():
         cut_run = subprocess.run([str(path / 'cut'), str(path)], capture_output=True, text=True, timeout=90)
         assert cut_run.returncode == 1 and 'faint>=' in cut_run.stderr, (cut_run.stdout, cut_run.stderr)
         print('BROKEN binary receiver cut (rejected):', [l for l in cut_run.stdout.splitlines() if 'faint' in l][-1])
-        proof.write_text(run.stdout + run.stderr + '\nBROKEN\n' + control.stdout + control.stderr)
+        proof.write_text(run.stdout + run.stderr + '\n' + measured + '\nBROKEN\n' + control.stdout + control.stderr)
         return 0
 
 

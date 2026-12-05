@@ -12,6 +12,7 @@
 
 extern int diag_on;
 extern void diag_event(const char *, ...);
+extern uint64_t diag_current_frame(void);
 static uint32_t carbon_autodrive_player(void);
 
 static unsigned carbon_census_loading;
@@ -25,10 +26,49 @@ static int carbon_census_enabled(void) {
     return enabled;
 }
 
+/* The coast trace brackets the two asphalt cuts and the interior stream
+ * boundaries with native camera observations. Positions are render Z,-X,Y. */
+static void carbon_census_coast_camera(void) {
+    static int coast = -1, valid;
+    static unsigned previous_mask;
+    static float previous[3];
+    static uint64_t previous_frame;
+    if (coast < 0) {
+        const char *route = getenv("NFS_CARBON_C3_ROUTE");
+        coast = route && (!strcmp(route, "coast-forward") || !strcmp(route, "coast-reverse"));
+    }
+    if (!coast || M32(0x00A99BBCu) != 6 || M32(0x00B77E84u) != 12349) return;
+    float camera[3];
+    memcpy(camera, gptr(0x00B70720u), sizeof camera); /* streamer +D0 */
+    const double x = -camera[1] - 1668.6893310546875, z = camera[0] - 3167.1396484375;
+    const double s = .339272508 * x - .940688134 * z;
+    const double lateral = -.940688134 * x - .339272508 * z;
+    if (!isfinite(s) || !isfinite(camera[2]) || fabs(lateral) > 40.) {
+        valid = 0;
+        return;
+    }
+    unsigned mask = (s >= 8.) | (s >= 194.) << 1 | (s >= 532.) << 2 | (s >= 745.740651) << 3;
+    uint64_t frame = diag_current_frame();
+    if (valid && frame == previous_frame + 1 && mask != previous_mask) {
+        diag_event("coast_camera: changed=%u sides=%u,%u previous_frame=%llu before=%.6f,%.6f,%.6f after=%.6f,%.6f,%.6f shot=%llu",
+                   mask ^ previous_mask, previous_mask, mask, (unsigned long long)previous_frame,
+                   previous[0], previous[1], previous[2], camera[0], camera[1], camera[2],
+                   (unsigned long long)(frame + 1));
+        diag_shot_request(frame + 1);
+    }
+    valid = 1;
+    previous_mask = mask;
+    previous_frame = frame;
+    memcpy(previous, camera, sizeof previous);
+}
+
 /* Native 007A8505/007A8515 store this byte on both return paths. */
 void carbon_census_evaluate(Cpu *c, void (*original)(Cpu *)) {
     original(c);
-    if (carbon_census_enabled() && M8(0x00B7420Cu)) ++carbon_census_loading;
+    if (carbon_census_enabled()) {
+        if (M8(0x00B7420Cu)) ++carbon_census_loading;
+        carbon_census_coast_camera();
+    }
 }
 
 /* 007A97B0 cdecl outputs physics position (arg0) and forward (arg1).

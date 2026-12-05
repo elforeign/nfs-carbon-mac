@@ -40,9 +40,20 @@ static void carbon_port_preset_apply(int value) {
 void carbon_ao_set(int), private_carbon_limiter_set(int), carbon_audio_surround_set(int), padfx_set_triggers(int);
 int carbon_audio_surround_get(void);
 void carbon_envcube_apply(int);
+void carbon_coat_refresh_cache(void);
 void carbon_devrows_crew(int), carbon_devrows_nitrous(int), carbon_devrows_speedbreaker(int);
 static const char *const carbon_port_maps[] = {"Off", "Rockport", "Atlas"};
 static const char *const carbon_port_map_values[] = {"off", "rockport", "atlas"};
+
+static void carbon_port_materials_apply(int value) {
+    (void)value;
+    carbon_coat_refresh_cache();
+}
+
+static void carbon_port_reflection_apply(int value) {
+    carbon_coat_refresh_cache();
+    carbon_envcube_apply(value);
+}
 
 static Setting carbon_lan_port_rows[] = {
     {.id="network.persona", .category=SET_GAMEPLAY, .order=80, .label="LAN driver name",
@@ -93,10 +104,10 @@ static Setting carbon_port_rows[] = {
      .pref="", .own_pref=1, .derived=1, .get=carbon_port_preset_get, .apply=carbon_port_preset_apply},
     {.id="graphics.carbon_coat", .category=SET_PICTURE, .order=30, .label="Car lacquer",
      .help="Layered paint reflections. Physical materials also require lacquer. Applies now.",
-     .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_COAT", .live_env=1, .apply=carbon_envcube_apply},
+     .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_COAT", .live_env=1, .apply=carbon_port_reflection_apply},
     {.id="graphics.carbon_materials", .category=SET_PICTURE, .order=40, .label="Physical materials",
      .help="Chrome, wheels and glass; requires Car lacquer. Applies now.",
-     .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_MATERIALS", .live_env=1},
+     .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_MATERIALS", .live_env=1, .apply=carbon_port_materials_apply},
     {.id="graphics.carbon_ao", .category=SET_PICTURE, .order=50, .label="Contact shadows",
      .help="Ambient contact shading; applies now.",
      .type=SET_TOGGLE, .values=carbon_port_switch, .def=0, .env="NFS_CARBON_AO", .apply=carbon_ao_set},
@@ -105,7 +116,7 @@ static Setting carbon_port_rows[] = {
      .type=SET_TOGGLE, .values=carbon_port_bool, .env="NFS_CARBON_ENVCUBE", .live_env=1, .apply=carbon_envcube_apply},
     {.id="graphics.carbon_reflect_hdr", .category=SET_PICTURE, .order=65, .label="Real reflections",
      .help="Street lamps show in the car paint; needs Car lacquer. Applies now.",
-     .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_REFLECT_HDR", .live_env=1, .apply=carbon_envcube_apply},
+     .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_REFLECT_HDR", .live_env=1, .apply=carbon_port_reflection_apply},
     {.id="graphics.daynight", .category=SET_PICTURE, .order=70, .label="Day-night lighting",
      .help="Enable the daylight clock, sky, fog, car lighting and lamps. Restart to apply.",
      .type=SET_TOGGLE, .values=carbon_port_switch, .def=1, .env="NFS_DAYNIGHT", .restart=1},

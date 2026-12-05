@@ -14,6 +14,14 @@
       "class": "mixed",
       "guest_layouts": {
         "session": "0095CAB0 GM roster +128, activated list +138; 00983030 player persona +1C, id +18, address +28; 0095A520 commits active state +24=6. Native protocol 4 via 00955FD0/00956B40/0095C300/0095C520; 0095F720 channel +0C/+10/+14 and 0098B640 NetGameLink."
+      },
+      "guest_accesses": {
+        "carbon_lan_session_launch": {
+          "write": [
+            4682288,
+            8554768
+          ]
+        }
       }
     }
   },
@@ -23,8 +31,15 @@
   "bindings": {
     "carbon_lan_session.c": {
       "source": "carbon_lan_session.c",
-      "sha256": "c7c0b9da76b3000002aca9370d5ae3cf02835d54a28865efbc6ed976a2183043",
-      "functions": {}
+      "sha256": "e17ca71f961fe92f553c7ce4f1a73a82829dba13efc0474916f2d98996114940",
+      "functions": {
+        "carbon_lan_session_launch": {
+          "write": [
+            4682288,
+            8554768
+          ]
+        }
+      }
     }
   },
   "enabled_providers": []

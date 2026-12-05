@@ -23,6 +23,9 @@ GPU: 48/48 direct/replay, 1x/4x configurations pass; ignored-boundary control
 rejects 4 configurations with 4096 bad pixels (exit 1).
 Vehicles: pinned 007CCA20/007BF7C0 execute both native lists: 3 callbacks per
 view (2 ordinary + 1 extra), 0 per view without the vehicle call (exit 1).
+Streaming: pinned 00490A00 passes 2 centers 1000 m apart for player indices
+0 and 1, then 1 center on return to solo. Dropping the P2 iteration yields
+1 split center and fails the second-center assertion (exit 1).
 Live native menu split: 197.82 simulation seconds, separate cameras/post states,
 both worlds drawn without the shifted-camera probe; no hang/stall/failed draw.
 Single-player Viper free-roam control reached 73.53 s with no split dispatch
@@ -55,6 +58,7 @@ VEHICLE_SHA = {'007CCA20': 'da731d786b5c0d6a3433787ecb1ef622a550bbf77f1d1d211dd9
 WORLD_SHA = '3396db792c5c7e178b2722f8ee62acd5ce85cc9b1c055fe2d3aee8c3699f79c9'
 BIND_SHA = '58326850e7dd96f00c89c39c9656d75ed76b194d91bab9ab0bedaeb11b8dde97'
 LAYOUT_SHA = '4571d235a97f338e6a6a74f384833b869644d77de2ba8daed8e8614a3839710a'
+STREAM_LOOP_SHA = '9ed9769405eb2d4a712dc77f322ff01750eeb3273fc4c2bbcc9ec5cf45228f92'
 
 
 def fragment(address):
@@ -256,7 +260,7 @@ int carbon_splitworld_rect(uint32_t v,uint32_t r[4]){(void)v;(void)r;return 0;}
 '''
 
 
-def compile_run(tmp, text, label, args, expected):
+def compile_run(tmp, text, label, args, expected, *, expected_error=None):
     path = tmp / (label + '.c')
     path.write_text(text)
     exe = path.with_suffix('')
@@ -267,7 +271,113 @@ def compile_run(tmp, text, label, args, expected):
         result = subprocess.run([str(exe), arg], capture_output=True, text=True)
         print(label, arg, 'exit=' + str(result.returncode), (result.stdout + result.stderr).strip()[:200], flush=True)
         assert result.returncode == expected, result.stderr[-2000:]
+        if expected_error is not None:
+            assert result.stderr.strip() == expected_error, result.stderr[-2000:]
 
+
+
+STREAM_HARNESS = r'''
+#include "host.h"
+#include <stdlib.h>
+
+#define CHECK(message, condition) do { \
+    if (!(condition)) { fprintf(stderr, "SPLIT STREAM CHECK: %s\n", message); exit(1); } \
+} while (0)
+
+uint8_t *G;
+static struct StreamCall {
+    uint32_t player;
+    float center[3];
+} stream_calls[2];
+static unsigned stream_count;
+
+void dispatch(Cpu *c, uint32_t target) {
+    CHECK("unexpected camera callback", target == 0xC001);
+    c->esp += 8; /* return address and camera update argument */
+}
+void f_00473210(Cpu *c) { CHECK("unexpected SpeedCam lookup", 0); }
+void f_00478C40(Cpu *c) { CHECK("unexpected SpeedCam update", 0); }
+
+void f_0079A200(Cpu *c) {
+    CHECK("stream reset receiver", c->ecx == 0xB70650);
+    c->esp += 4;
+}
+
+void f_0079A170(Cpu *c) {
+    CHECK("stream center receiver", c->ecx == 0xB70650);
+    CHECK("extra center", stream_count < 2);
+    struct StreamCall *call = &stream_calls[stream_count++];
+    call->player = arg(c, 0);
+    memcpy(call->center, gptr(arg(c, 1)), sizeof call->center);
+    c->esp += 24; /* thiscall return and five stack arguments */
+}
+
+STREAM_ORIGINAL
+
+static void seed_view(uint32_t view, uint32_t camera, uint32_t controller,
+                      float x, float y, float z) {
+    M8(view + 0xC) = 1;
+    M32(view + 0x40) = camera;
+    M32(view + 0x44) = controller + 4; /* embedded camera controller list node */
+    M32(controller) = 0x30000;
+    MF32(camera + 0x40) = x;
+    MF32(camera + 0x44) = y;
+    MF32(camera + 0x48) = z;
+}
+
+static void update_stream(void) {
+    Cpu c = {.esp = 0x10000};
+    stream_count = 0;
+    native_00490A00(&c);
+    CHECK("camera loop stack", c.esp == 0x10004);
+}
+
+static int same_center(unsigned ordinal, uint32_t player, float x, float y, float z) {
+    const struct StreamCall *call = &stream_calls[ordinal];
+    return call->player == player && call->center[0] == x &&
+           call->center[1] == y && call->center[2] == z;
+}
+
+int main(void) {
+    G = calloc(1, 0xC00000);
+    CHECK("guest memory allocation", G);
+    M32(0xA888E4) = 1; /* SpeedCam lookup already attempted */
+    M32(0x30000 + 8) = 0xC001;
+    seed_view(0xB4AF90, 0x400000, 0x31000, 125.0f, -48.5f, 6.25f);
+    seed_view(0xB4B010, 0x401000, 0x32000, 725.0f, 751.5f, 6.25f);
+
+    update_stream();
+    CHECK("first center for player index 0", stream_count >= 1 &&
+          same_center(0, 0, 125.0f, -48.5f, 6.25f));
+    printf("split centers=%u\n", stream_count);
+    CHECK("second center for player index 1", stream_count == 2 &&
+          same_center(1, 1, 725.0f, 751.5f, 6.25f));
+
+    /* Return to one active camera while P2's previous pose is still present. */
+    M8(0xB4B010 + 0xC) = 0;
+    MF32(0x400000 + 0x40) = 137.0f;
+    update_stream();
+    CHECK("solo center for player index 0", stream_count == 1 &&
+          same_center(0, 0, 137.0f, -48.5f, 6.25f));
+    puts("SPLIT STREAM PASS player indices=0,1 separation=1000m solo centers=1");
+    free(G);
+    return 0;
+}
+'''
+
+
+def streaming_fixture(tmp, red):
+    loop = fragment('00490A00')
+    assert hashlib.sha256(loop.encode()).hexdigest() == STREAM_LOOP_SHA
+    if not red:
+        compile_run(tmp, STREAM_HARNESS.replace('STREAM_ORIGINAL', loop),
+                    'good-stream', ['split-to-solo'], 0)
+    back_edge = 'if ((zf | (sf != of))) goto L_00490AE0;'
+    assert loop.count(back_edge) == 1
+    p1_only = loop.replace(back_edge, '')
+    compile_run(tmp, STREAM_HARNESS.replace('STREAM_ORIGINAL', p1_only),
+                'missing-p2-stream', ['split-to-solo'], 1,
+                expected_error='SPLIT STREAM CHECK: second center for player index 1')
 
 
 CAMERA_MAIN = r'''
@@ -355,6 +465,7 @@ def main():
         harness = HARNESS.replace('BIND_ORIGINAL', bind).replace('CAR_ORIGINALS', cars).replace('LAYOUT_ORIGINAL', layout)
         compile_run(tmp, harness.replace('PROVIDER', BASELINE), 'predecessor', ['world', 'rect', 'clear'], 1)
         projection_fixture(tmp, '--red' in sys.argv)
+        streaming_fixture(tmp, '--red' in sys.argv)
         if '--red' in sys.argv:
             return 0
         compile_run(tmp, harness.replace('PROVIDER', good), 'good', ['native-split', 'world', 'rect', 'clear', 'alloc', 'no-camera', 'frontend', 'probe'], 0)

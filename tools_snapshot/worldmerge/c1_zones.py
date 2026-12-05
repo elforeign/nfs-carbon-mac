@@ -19,20 +19,28 @@ from formats import require, u32
 
 # 9: traffic districts (keys rebound to Carbon patterns). 11: neighbourhood names, read at the player by the
 # HUD updater 00761EF0 (zone query type 0xB, key +48) for the location banner; Carbon ships none of its own.
-COAST_KINDS = (9, 11)
+COAST_KINDS = (3, 9, 11)
 
 
-def merge_districts(carbon_index, source_index, shift, carbon_root):
-    """Add Rockport traffic and neighbourhood polygons to Carbon's type-9 and type-11 buckets."""
+def _coast_zones(records):
+    tunnels = [zone for zone in records if zone.kind == 3]
+    require(len(tunnels) >= 12, 'missing Rockport type-3 records for the coast')
+    # MW type-3 #3 (cannery) and #12 (refinery), numbered within the type bucket.
+    # Refinery #12 overlaps MW type-3 #14 by 1,293 m² away from the refinery pose.
+    return [tunnels[2], tunnels[11], *(zone for zone in records if zone.kind in (9, 11))]
+
+
+def merge_coast(carbon_index, source_index, shift, carbon_root):
+    """Append the selected Rockport tunnels, traffic districts and neighbourhoods."""
     native = zones.read(zones.select(carbon_index))
     keys = districts.key_map(source_index, carbon_root)
     moved = zones.read(zones.convert(source_index, shift=shift, key_map=keys))
-    added = (zone for zone in moved.zones if zone.kind in COAST_KINDS)
+    added = _coast_zones(moved.zones)
     merged = tuple(sorted((*native.zones, *added), key=lambda zone: zone.kind))
     return next(c for c in replace(native, zones=merged).encode() if c.kind == zones.ZONES)
 
 
-def reread_districts(chunks, carbon_index, source_index, shift, carbon_root):
+def reread_coast(chunks, carbon_index, source_index, shift, carbon_root):
     """Prove the final coast archive against both sources and Carbon's vault."""
     measured = zones.check(chunks)
     actual = zones.read(chunks)
@@ -46,7 +54,7 @@ def reread_districts(chunks, carbon_index, source_index, shift, carbon_root):
     require(actual.markers == native.markers and actual.marker_padding == native.marker_padding,
             'native markers changed')
     require(actual.barriers == native.barriers, 'native barriers changed')
-    originals = [zone for zone in source.zones if zone.kind in COAST_KINDS]
+    originals = _coast_zones(source.zones)
     rest, appended = list(actual.zones), []
     for kind in COAST_KINDS:
         # Earlier blocks are already cut from rest, so native counts give the position.
@@ -57,7 +65,7 @@ def reread_districts(chunks, carbon_index, source_index, shift, carbon_root):
                 f'expected a complete Rockport type-{kind} suffix in the native zone table')
         appended += block
         del rest[start:start+count]
-    require(tuple(rest) == native.zones, 'expected only Rockport type-9/11 suffixes in the native zone table')
+    require(tuple(rest) == native.zones, 'native zone table changed outside the Rockport suffixes')
     patterns = districts.traffic_patterns(carbon_root)
     traffic = [(o, w) for o, w in zip(originals, appended) if o.kind == 9]
     resolved = sum(written.key in patterns for _, written in traffic)
@@ -67,7 +75,7 @@ def reread_districts(chunks, carbon_index, source_index, shift, carbon_root):
         if original.kind == 9:
             require(patterns[written.key] == targets.get(original.key), 'wrong Rockport traffic pattern')
         else:
-            require(written.key == original.key, 'Rockport neighbourhood key changed')
+            require(written.key == original.key, f'Rockport type-{original.kind} +48 word changed')
         expected = bytearray(original.encode())
         struct.pack_into('<I', expected, 48, written.key)
         for first in (4, 32, 40, *range(68, len(expected), 8)):
@@ -75,7 +83,7 @@ def reread_districts(chunks, carbon_index, source_index, shift, carbon_root):
                 if delta:
                     coordinate = struct.unpack_from('<f', expected, offset)[0]
                     struct.pack_into('<f', expected, offset, coordinate + delta)
-        require(written.encode() == expected, 'Rockport district translation/source bytes differ')
+        require(written.encode() == expected, f'Rockport type-{original.kind} translation/source bytes differ')
     return dict(**measured, mode='districts', rockport_districts=len(traffic),
                 resolved_rockport_districts=resolved,
                 rockport_neighbourhoods=sum(zone.kind == 11 for zone in appended))

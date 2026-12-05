@@ -1,16 +1,11 @@
 /* Presentation slots follow the explicit fixed step, or the native limiter. */
 #include "host.h"
 #include <stdlib.h>
-#include <mach/mach_time.h>
-#include <mach/kern_return.h>
 #include "looppace.h"
+#include "pacewait.h"
 
 int carbon_simrate_enabled(void), carbon_sim_hz(void);
-
-/* Interrupted waits retain the same absolute deadline. */
-static void pacewait_until(uint64_t deadline) {
-    while (mach_wait_until(deadline) == KERN_ABORTED) {}
-}
+void carbon_simrate_real_time(void);
 
 /* Carbon has no shared post chain, but diagnostic shots use its held-variant
  * protocol. Keep parser state entirely on the host; no guest clock when Off. */
@@ -103,9 +98,18 @@ void carbon_picture_wait(void) {
     if (!timebase.denom) mach_timebase_info(&timebase);
     uint64_t deadline = carbon_deadline / timebase.numer * timebase.denom +
         carbon_deadline % timebase.numer * timebase.denom / timebase.numer;
+    static int precise = -1;
+    if (precise < 0) {
+        const char *setting = getenv("NFS_CARBON_PRECISE_PACE");
+        precise = !setting || strcmp(setting, "0");
+    }
     gil_release();
-    pacewait_until(deadline);
+    if (precise) pacewait_until_precise(deadline, 1250000ull * timebase.denom / timebase.numer);
+    else pacewait_until(deadline);
+    uint64_t woke = host_ticks();
     gil_acquire();
+    diag_idle_ns[IDLE_SLEEP] += woke - now;
+    diag_idle_ns[IDLE_GIL] += host_ticks() - woke;
 }
 
 /* 006AB822 pops the UNFORCED whole-frame result into ECX. Keep the original
@@ -126,6 +130,7 @@ void carbon_prepare_real_timestep(Cpu *c, void (*original)(Cpu *)) {
     /* The caller already updated its ticker. Consume time through the native
      * preparer even while held, then suppress its output (including debug dt). */
     original(c);
+    carbon_simrate_real_time();
     if (held) MF32(0x00A99A5Cu) = 0;
     if (diag_on) {
         void diag_warp_pass(Cpu *);

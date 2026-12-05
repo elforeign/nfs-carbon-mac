@@ -18,6 +18,7 @@ recomp/private_runtime/features/port_settings.json
 recomp/private_runtime/features/picture_01.json
 J2: all four graphics rows export live; 54 setter transitions across nine rows
 and both starting states pass; each old J2 restart wiring exits 1 vs good 0.
+Omitting material-cache refresh causes one stale shader selection, exit 1.
 The Look restart notice retains only Day-night lighting.
 """
 from pathlib import Path
@@ -49,11 +50,11 @@ SETTINGS_ROWS = {
     'world.carbon_minimap': {},
     'audio.carbon_surround': {'get': 'carbon_audio_surround_get', 'apply': 'carbon_audio_surround_set'},
     'graphics.look_preset': {'get': 'carbon_port_preset_get', 'apply': 'carbon_port_preset_apply'},
-    'graphics.carbon_coat': {'apply': 'carbon_envcube_apply'},
-    'graphics.carbon_materials': {},
+    'graphics.carbon_coat': {'apply': 'carbon_port_reflection_apply'},
+    'graphics.carbon_materials': {'apply': 'carbon_port_materials_apply'},
     'graphics.carbon_ao': {'apply': 'carbon_ao_set'},
     'graphics.carbon_envcube': {'apply': 'carbon_envcube_apply'},
-    'graphics.carbon_reflect_hdr': {'apply': 'carbon_envcube_apply'},
+    'graphics.carbon_reflect_hdr': {'apply': 'carbon_port_reflection_apply'},
     'graphics.daynight': {},
     'graphics.daynight_mode': {},
     'graphics.daynight_hour': {},
@@ -67,6 +68,8 @@ SETTINGS_PROVIDERS = {
     'carbon_lan_menu_leave': 'carbon_lan_menu.c',
     'carbon_lan_menu_status': 'carbon_lan_menu.c',
     'carbon_envcube_apply': 'carbon_envcube.m',
+    'carbon_port_materials_apply': 'carbon_port_settings.h',
+    'carbon_port_reflection_apply': 'carbon_port_settings.h',
     'carbon_ao_set': 'carbon_ao.h',
     'private_carbon_limiter_set': 'private_carbon_audio_limiter.h',
     'carbon_audio_surround_set': 'carbon_audio_output.c',
@@ -85,6 +88,7 @@ void carbon_lan_menu_leave(int v) { (void)v; }
 void carbon_lan_menu_status(char *b, int n) { snprintf(b,n,"Offline"); }
 void portmenu_status(const char *fmt, ...) { (void)fmt; }
 void carbon_envcube_apply(int v) { (void)v; }
+void carbon_coat_refresh_cache(void) {}
 void carbon_ao_set(int v) { (void)v; }
 void private_carbon_limiter_set(int v) { (void)v; }
 void carbon_audio_surround_set(int v) { (void)v; }
@@ -167,6 +171,9 @@ def selectors():
     cached selectors are copied without replacements.
     """
     coat = function('recomp/private_runtime/carbon_coat.h', 'uint32_t *carbon_coat_shader(')
+    coat_source = (PRIVATE / 'carbon_coat.h').read_text()
+    coat += '\n' + coat_source[coat_source.index('static unsigned carbon_coat_family('):
+                               coat_source.index('/* A recipe stores the default')]
     ao = function('recomp/private_runtime/carbon_ao.h', 'static void carbon_ao_init(')
     limiter = function('recomp/private_runtime/carbon_audio_limiter.h', 'static int private_carbon_limiter_enabled(')
     pos = function('recomp/private_runtime/carbon_posaudio.h', 'static int carbon_posaudio_enabled(')
@@ -282,10 +289,10 @@ def main():
             run(f'live-{start}', 'live', start)
         print('live setters: starts=2 transitions=54 consumer failures=0')
         for name, before, after in (
-            ('coat', '.env="NFS_CARBON_COAT", .live_env=1, .apply=carbon_envcube_apply', '.env="NFS_CARBON_COAT", .restart=1'),
+            ('coat', '.env="NFS_CARBON_COAT", .live_env=1, .apply=carbon_port_reflection_apply', '.env="NFS_CARBON_COAT", .restart=1'),
             ('materials', '.env="NFS_CARBON_MATERIALS", .live_env=1', '.env="NFS_CARBON_MATERIALS", .restart=1'),
             ('cube', '.env="NFS_CARBON_ENVCUBE", .live_env=1, .apply=carbon_envcube_apply', '.env="NFS_CARBON_ENVCUBE", .restart=1'),
-            ('HDR', '.env="NFS_CARBON_REFLECT_HDR", .live_env=1, .apply=carbon_envcube_apply', '.env="NFS_CARBON_REFLECT_HDR", .restart=1'),
+            ('HDR', '.env="NFS_CARBON_REFLECT_HDR", .live_env=1, .apply=carbon_port_reflection_apply', '.env="NFS_CARBON_REFLECT_HDR", .restart=1'),
             ('AO', '.apply=carbon_ao_set', '.restart=1'),
             ('mode', '.env="NFS_DAYNIGHT_MODE", .live_env=1', '.env="NFS_DAYNIGHT_MODE", .restart=1'),
             ('hour', '.env="NFS_DAYNIGHT_HOUR", .live_env=1', '.env="NFS_DAYNIGHT_HOUR", .restart=1'),
@@ -297,6 +304,12 @@ def main():
             build()
             bad=run('broken-'+name, 'live', 0, fails=True)
             print('old '+name+' wiring: consumer failures='+str(bad.stderr.count('FAIL line='))+' exit=1; good=0')
+        refresh = '    carbon_coat_refresh_cache();'
+        assert header.count(refresh) == 2
+        (td/'carbon_port_settings.h').write_text(header.replace(refresh, '    (void)0;', 1))
+        build()
+        bad = run('broken-coat-cache', 'live', 1, fails=True)
+        print('stale material cache: consumer failures='+str(bad.stderr.count('FAIL line='))+' exit=1; good=0')
         (td/'carbon_port_settings.h').write_text(header)
         build()
         # All legal values, including all 25 hours, each saved then reloaded by

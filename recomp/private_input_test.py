@@ -214,7 +214,7 @@ def main():
             if mutant in ('scheduler', 'quarantine'): assert 'key_samples==4' in r.stderr
             if mutant == 'pad': assert 'a_samples==3' in r.stderr
             if mutant == 'frame_clock': assert 'key_samples==4' in r.stderr
-            if case == 'unsupported': assert 'unsupported MW script step sim:1' in r.stderr
+            if case == 'unsupported': assert 'script step sim:1 needs NFS_LOCKSTEP=1' in r.stderr
     print('PRIVATE INPUT REGRESSION PASS'); return 0
 
 

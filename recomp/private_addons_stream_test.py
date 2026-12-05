@@ -2,6 +2,7 @@
 Reuses stream_live_test.py and stream_key_test.py controls with NFS_GAME=2;
 all fake HTTP/TLS endpoints remain loopback, no real key or service involved.
 Production dependencies: stream_key.m livestream.mm cliprec.mm live_fake.m.
+The unit membership assertion uses runtime/runtime_sources.json via layers.
 The same fixtures without this selector run as MW's stream_live_test/stream_key_test.
 """
 from pathlib import Path

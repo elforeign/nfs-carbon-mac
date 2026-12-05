@@ -1,16 +1,22 @@
-"""Carbon native float storage: explicit opt-in, classified owners and transport.
+"""
 
-GPU fixture uses production promotion, MSAA resolve and quad copy code at full
-size plus all three pyramid levels, 1x/4x: 263,430 inspected pixels. Over-white
-(4,2,1.5): good clipped channels=0, nonfinite=0, exit 0; deliberate UNORM first
-destination: 198,918 clipped channels, nonfinite=0, exit 1 (trusted GPU run).
-MSAA quarter-ULP boundary: removing the conservative resolve loses 9 channels
-(exit 1); the production rule loses 0. No measurement threshold is relaxed.
-Also executes private init/phase wrappers: unset/off/HDR-only do not promote;
-On promotes 12 owners once; reset reallocations promote again; unclassified
-small textures stay UNORM. Renderer-owned backbuffer/depth guards: good 0
-failures, removed-guard control 2 failures / exit 1. This fixture requires
-private generated outputs.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 """
 from pathlib import Path
 import hashlib
@@ -51,6 +57,11 @@ RESOLVE
 static void carbon_hdr_dispatch_begin(void){}
 static void carbon_hdr_copy_observe(void){carbon_hdr_copy_pending=0;}
 SELECT
+enum { BB_HOST_QUAD };
+static void blackbox_render_host(uint64_t serial,uint32_t id){}
+static id<MTLBlitCommandEncoder> gpt_blit(id<MTLCommandBuffer> cb,const char *fmt,...){return [cb blitCommandEncoder];}
+RenderTex *surface_rt(uint32_t s);
+POST_COPY
 '''
 MAIN = r'''
 static void init_blit(void){
@@ -62,11 +73,114 @@ static void init_blit(void){
 }
 static unsigned calls;
 static void original(Cpu *c){++calls;c->eax=123;c->esp+=4;}
-static void clear_texture(id<MTLTexture> t){
+static void clear_color(id<MTLTexture> t, MTLClearColor color){
  MTLRenderPassDescriptor *p=[MTLRenderPassDescriptor renderPassDescriptor];p.colorAttachments[0].texture=t;
  p.colorAttachments[0].loadAction=MTLLoadActionClear;p.colorAttachments[0].storeAction=MTLStoreActionStore;
- p.colorAttachments[0].clearColor=MTLClearColorMake(4,2,1.5,1);
+ p.colorAttachments[0].clearColor=color;
  [[cmd renderCommandEncoderWithDescriptor:p] endEncoding];
+}
+static void clear_texture(id<MTLTexture> t){clear_color(t,MTLClearColorMake(4,2,1.5,1));}
+static NSData *snapshot(id<MTLTexture> texture, NSUInteger width, NSUInteger height, NSUInteger pixel_bytes){
+ NSUInteger row=width*pixel_bytes,pitch=(row+255)&~255ul;
+ id<MTLBuffer> buffer=[mtl newBufferWithLength:pitch*height options:MTLResourceStorageModeShared];
+ id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+ [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+     sourceSize:MTLSizeMake(width,height,1) toBuffer:buffer destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:0];
+ [blit endEncoding];[cmd commit];[cmd waitUntilCompleted];
+ CHECK(cmd.status==MTLCommandBufferStatusCompleted,"snapshot GPU completion");
+ cmd=[queue commandBuffer];
+ NSMutableData *packed=[NSMutableData dataWithCapacity:row*height];
+ for(NSUInteger y=0;y<height;++y)[packed appendBytes:(const char *)buffer.contents+y*pitch length:row];
+ return packed;
+}
+static uint32_t snapshot_pixel(id<MTLTexture> texture){
+ return *(const uint32_t *)snapshot(texture,1,1,4).bytes;
+}
+static id<MTLTexture> composition_input;
+static void native_final(Cpu *c){
+ original(c);
+ blit_quad(composition_input,MTLRegionMake2D(0,0,3,1),bb_rt.ms?:bb_rt.tex,0,0,MTLRegionMake2D(0,0,48,16),0);
+ bb_rt.stale=bb_rt.ms!=nil;
+}
+static void test_carbon_composition(void){
+ MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:3 height:1 mipmapped:NO];
+ d.storageMode=MTLStorageModeShared;
+ composition_input=[mtl newTextureWithDescriptor:d];
+ const _Float16 input[]={0.5,0.5,0.5,1, 1,1,1,1, 2,2,2,1};
+ [composition_input replaceRegion:MTLRegionMake2D(0,0,3,1) mipmapLevel:0 withBytes:input bytesPerRow:sizeof input];
+ M32(0x00A99BBCu)=6;
+ M32(0x00AB04D8u)=dev.backbuffer;
+ M32(0x00AB04F4u)=4;
+ unsigned sdr_differences=0,sdr_bytes=0;
+ for(unsigned samples=1;samples<=2;++samples){
+  for(int floating=0;floating<=1;++floating){
+   fs_world_rt=(RenderTex){0};fs_composite_rt=(RenderTex){0};
+   cmd=[queue commandBuffer];++frame_serial;
+   backbuffer_tex=texture(48,16,MTLPixelFormatBGRA8Unorm,1);
+   bb_rt=(RenderTex){.tex=backbuffer_tex};
+   if(samples>1)bb_rt.ms=new_ms_texture(MTLPixelFormatBGRA8Unorm,48,16,samples);
+   id<MTLTexture> legacy=bb_rt.tex;
+   float_scene_on=floating;
+   fixture_headroom=1;
+   Cpu c={0};
+   native_final(&c);msaa_resolve(&bb_rt);
+   NSData *before=snapshot(bb_rt.tex,48,16,4);
+   carbon_hdr_dispatch(&c,native_final);
+   render_carbon_hdr_hud(0x00730CDEu);msaa_resolve(&bb_rt);
+   NSData *after=snapshot(bb_rt.tex,48,16,4);
+   const uint8_t *a=before.bytes,*b=after.bytes;
+   for(NSUInteger i=0;i<before.length;++i)sdr_differences+=a[i]!=b[i];
+   sdr_bytes+=(unsigned)before.length;
+   CHECK(bb_rt.tex==legacy && render_hdr_composition_headroom()==1,"native SDR target retained");
+   fixture_headroom=4;
+   carbon_hdr_dispatch(&c,native_final);
+   render_carbon_hdr_hud(0x00730CDDu);
+   CHECK(render_hdr_composition_headroom()==1,"a different target bind keeps the world phase");
+   render_carbon_hdr_hud(0x00730CDEu);msaa_resolve(&bb_rt);
+   int hdr=bb_rt.tex.pixelFormat==MTLPixelFormatRGBA16Float;
+   NSData *graded=snapshot(bb_rt.tex,48,1,hdr?8:4);
+   const _Float16 *extended=graded.bytes;
+   float peak=hdr ? extended[40*4] : ((const uint8_t *)graded.bytes)[40*4]/255.0f;
+   printf("Carbon composition samples=%u floating=%d format=%lu patch_2=%.8f\n",samples,floating,(unsigned long)bb_rt.tex.pixelFormat,peak);
+   CHECK(fabsf(peak-1.6576f)<.004f,"one Carbon shoulder");
+   CHECK(hdr && fabsf(extended[8*4]-.5f)<.002f && fabsf(extended[24*4]-1)<.002f,"midpoint and paper white");
+   CHECK(render_hdr_composition_headroom()==4 && float_scene_store_policy(bb_rt.tex.pixelFormat,dev.backbuffer)==2,"HUD source range");
+   render_float_scene_present_end();
+   CHECK(bb_rt.tex==legacy && render_hdr_composition_headroom()==1,"native target restored after Present");
+  }
+ }
+ printf("Carbon SDR compared=%u differing=%u\n",sdr_bytes,sdr_differences);
+ CHECK(sdr_differences==0,"Carbon SDR byte identity");
+ fixture_headroom=1;float_scene_on=0;
+}
+static void test_post_snapshots(void){
+ unsetenv("NFS_POST_CUTS");
+ for(unsigned samples=1;samples<=2;++samples){
+  cmd=[queue commandBuffer];M32(0x00AB04F4u)=3;
+  for(unsigned h=3;h<=5;++h){
+   id<MTLTexture> tex=texture(64,32,MTLPixelFormatBGRA8Unorm,1);
+   copies[h]=(RenderTex){.tex=tex,.rt=1,.bytes=tex.allocatedSize};
+   objects[h]=(Obj){.kind=h==3?K_SURFACE:K_TEXTURE,.fmt=21,.levels=1,.gpu=&copies[h]};
+   if(h>3){
+    objects[h+2]=(Obj){.kind=K_SURFACE,.fmt=21,.parent=h};
+    clear_color(tex,MTLClearColorMake(0,0,0,1));
+   }
+  }
+  RenderTex *scene=&copies[3];
+  if(samples>1){scene->ms=new_ms_texture(MTLPixelFormatBGRA8Unorm,64,32,samples);scene->stale=1;}
+  clear_texture(scene->ms?:scene->tex);
+  id<MTLTexture> original=scene->tex;
+  CHECK(!render_carbon_post_copy(0,3,6),"unclassified copy keeps native path");
+  CHECK(render_carbon_post_copy(0x0072E74E,3,6),"motion blur snapshot");
+  CHECK((copies[4].tex==original)==(samples>1),"resolved storage handed off only with MSAA");
+  CHECK(snapshot_pixel(copies[4].tex)==0xffffffffu,"motion blur snapshot pixel");
+  CHECK(render_carbon_post_copy(0x00729827,3,6),"first post snapshot");
+  CHECK(render_carbon_post_copy(0x00729852,3,7),"second post snapshot");
+  msaa_resolve(scene);
+  CHECK(snapshot_pixel(scene->tex)==0xffffffffu,"world resolves again after the texture swap");
+  CHECK(snapshot_pixel(copies[4].tex)==0xffffffffu,"first snapshot survives second copy");
+  CHECK(snapshot_pixel(copies[5].tex)==0xffffffffu,"second post snapshot pixel");
+ }
 }
 /* Two representable MSAA values average above white but below half an ULP. */
 static void boundary_texture(id<MTLTexture> t){
@@ -112,6 +226,8 @@ static void setup_targets(unsigned samples){
 int main(int argc,char **argv){@autoreleasepool{
  (void)argv;mtl=MTLCreateSystemDefaultDevice();if(!mtl){puts("SKIP Metal unavailable");return 3;}
  queue=[mtl newCommandQueue];init_blit();
+ test_post_snapshots();
+ test_carbon_composition();
  CHECK(carbon_hdr_rt(dev.backbuffer)==&bb_rt,"backbuffer ownership");
  CHECK(carbon_hdr_rt(dev.autodepth)==&ad_rt,"depth ownership");
  for(unsigned samples=1;samples<=4;samples+=3){
@@ -159,6 +275,8 @@ def make_harness():
     start = source.index('void render_float_scene_begin(void) {')
     end = source.index('void render_float_scene_final(int preserve)', start)
     source = source[:start] + 'void render_float_scene_begin(void) {\n' + (PRIVATE / 'game_hdr_begin.h').read_text() + '}\n' + source[end:]
+    start = source.index('void render_float_scene_final(int preserve) {')
+    source = source[:start] + (PRIVATE / 'game_hdr_compose.h').read_text() + source[start:]
     start=source.index('void render_float_scene_post_target(uint32_t surface) {')
     end=source.index('// END float scene routing',start)
     source=source[:start]+'void render_float_scene_post_target(uint32_t surface) {\n'+(PRIVATE/'game_hdr_target.h').read_text()+'}\n'+source[end:]
@@ -167,12 +285,42 @@ def make_harness():
     harness = harness.replace('static uint32_t guest[64];','static uint32_t guest[0xC00000/4];').replace('#define MF32(a) 0.0f','#define MF32(a) (*(float *)&guest[(a)/4])')
     harness = harness.replace('if(samples>1){d.textureType', 'if(samples>1){d.usage=MTLTextureUsageRenderTarget;d.textureType')
     harness = harness.replace('objects[8]','objects[32]').replace('copies[8]','copies[32]').replace('h<8','h<32')
+    shader=shared.section((ROOT/'runtime/render_present.m').read_text(),
+                          'static const char *const hdr_output_src =', 'static id<MTLRenderPipelineState> hdr_output_pipeline_samples(')
+    copy_start=harness.index('static void render_hdr_world_copy(')
+    copy_end=harness.index('\n',copy_start)
+    harness=harness[:copy_start]+shader+r'''
+static void render_hdr_world_copy(id<MTLTexture> source,id<MTLTexture> target){
+ static id<MTLLibrary> library;
+ if(!library)library=[mtl newLibraryWithSource:@(hdr_output_src) options:nil error:nil];
+ MTLRenderPipelineDescriptor *d=[MTLRenderPipelineDescriptor new];
+ d.vertexFunction=[library newFunctionWithName:@"hdr_vs"];
+ d.fragmentFunction=[library newFunctionWithName:@"hdr_fs"];
+ d.colorAttachments[0].pixelFormat=target.pixelFormat;d.rasterSampleCount=target.sampleCount;
+ id<MTLRenderPipelineState> pipeline=[mtl newRenderPipelineStateWithDescriptor:d error:nil];
+ CHECK(pipeline,"HDR world copy pipeline");
+ MTLRenderPassDescriptor *p=[MTLRenderPassDescriptor renderPassDescriptor];
+ p.colorAttachments[0].texture=target;p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+ p.colorAttachments[0].storeAction=MTLStoreActionStore;
+ id<MTLRenderCommandEncoder> e=[cmd renderCommandEncoderWithDescriptor:p];
+ unsigned mode=16;const float lut[768]={0},tone[]={1,1,1,fixture_headroom};
+ [e setRenderPipelineState:pipeline];[e setFragmentTexture:source atIndex:0];
+ [e setFragmentBytes:&mode length:sizeof mode atIndex:0];
+ [e setFragmentBytes:lut length:sizeof lut atIndex:1];
+ [e setFragmentBytes:tone length:sizeof tone atIndex:2];
+ [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];
+}
+'''+harness[copy_end:]
     # Diagnostics are disabled in this transport fixture but init/select run as production.
     resolve=(PRIVATE/'game_hdrclip_finish.h').read_text().split('static void carbon_hdr_world_resolve(void) {',1)[1].split('static id<MTLTexture> carbon_hdr_source;',1)[0]
     resolve='static void carbon_hdr_world_resolve(void) {'+resolve
-    init=(PRIVATE/'game_hdrclip_init.h').read_text().replace('#include "carbon_ao.h"','static void carbon_ao_init(void){}\nstatic void carbon_ao_apply(void){}')
+    init = ('int carbon_post_replay_enhanced;\n'
+            'void carbon_post_enhanced_dispatch(Cpu *c, void (*original)(Cpu *)){original(c);}\n')
+    init += (PRIVATE/'game_hdrclip_init.h').read_text().replace('#include "carbon_ao.h"','static void carbon_ao_init(void){}\nstatic void carbon_ao_apply(void){}')
     init=init.replace('#include "carbon_lamplight.h"','static void carbon_lamplight_init(void){}\nstatic void carbon_lamplight_apply(void){}')
+    init=init.replace('#include "rt_sun.h"','static int rt_sun_requested(void){return 0;}\nstatic int rt_sun_carbon_post(RenderTex *a,RenderTex *b,uint32_t c){return 0;}\nstatic int rt_sun_applied(void){return 0;}')
     extra=EXTRA.replace('INIT',init).replace('SELECT',(PRIVATE/'game_hdrclip_select.h').read_text()).replace('RESOLVE',resolve)
+    extra=extra.replace('POST_COPY',(PRIVATE/'carbon_post_copy.h').read_text())
     harness=harness.replace('static Map blit_pipelines;',extra+'\nstatic Map blit_pipelines;')
     return harness
 
@@ -196,6 +344,8 @@ def main():
     assert {int(h['address'],16):h['provider'] for h in hooks} == {a:'carbon_hdr_'+n for a,n in HOOKS.items()}
     actual=[int(a,16) for a in re.findall(r'case \d+: return M32\(0x([0-9A-F]+)u\)',(PRIVATE/'game_hdrclip_init.h').read_text())]
     assert actual==TARGETS
+    bind=shared.section((ROOT/'runtime/d3d9.m').read_text(), 'static int v_SetRenderTarget(', 'static int v_GetRenderTarget(')
+    assert 'if (i == 0 && arg(c, 2) == dev.backbuffer) render_carbon_hdr_hud(M32(c->esp));' in bind
     with tempfile.TemporaryDirectory(prefix='private-picture-07-') as directory:
         tmp=Path(directory);fixture=tmp/'fixture.m';exe=tmp/'fixture';fixture.write_text(make_harness())
         shared.checked_run(['clang','-O1','-w','-fobjc-arc','-I',ROOT/'runtime','-I',ROOT/'recomp',fixture,ROOT/'runtime/post_cuts.c','-framework','Foundation','-framework','Metal','-o',exe])
@@ -215,11 +365,13 @@ def main():
         # Regression control for native special surfaces: ordinary lazy allocation
         # is invalid for the renderer-owned backbuffer/depth handles.
         mutant=make_harness().replace('    if(handle==dev.backbuffer)return &bb_rt;','').replace('    if(handle==dev.autodepth)return &ad_rt;','')
+        mutant=mutant.replace('        scene->stale = 1;', '')
         fixture.write_text(mutant)
         shared.checked_run(['clang','-O1','-w','-fobjc-arc','-I',ROOT/'runtime','-I',ROOT/'recomp',fixture,ROOT/'runtime/post_cuts.c','-framework','Foundation','-framework','Metal','-o',exe])
         surface_bad=subprocess.run([str(exe)],capture_output=True,text=True,timeout=180)
         print('SURFACE',surface_bad.stdout,surface_bad.stderr,end='')
         assert surface_bad.returncode==1 and 'backbuffer ownership' in surface_bad.stderr and 'depth ownership' in surface_bad.stderr
+        assert 'world resolves again after the texture swap' in surface_bad.stderr
 
     report=Path(os.environ.get('NFS_METAL_CACHE',ROOT/'.metal-cache'))/'private_picture_07_test.log'
     report.parent.mkdir(parents=True,exist_ok=True)

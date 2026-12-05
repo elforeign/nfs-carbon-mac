@@ -210,13 +210,15 @@ static uint32_t *carbon_dn_shader_variant(const uint32_t *tokens, uint32_t count
 /* The pinned sky program projects its native moon texture around c5.xyz and
  * subtracts the same centre at the other side of the intersection. Keep the
  * projection, disc texture, fog and cloud transport. c17 is the live centre
- * and c18 is the luminance of the original disc multiplier. */
+ * and c18 is the D65 luminance of the original disc multiplier. Ordinary
+ * lighting retains the native c11 disc tint. */
 static uint32_t *carbon_dn_moon_variant(uint32_t *sky, uint32_t *count) {
     const unsigned first = 175;
-    const uint32_t setup[] = {
+    uint32_t setup[] = {
         0x04000012u, 0x8007000au, 0xa0ff0011u, 0xa0e40011u, 0xa0e40005u,
         0x04000012u, 0x8007000bu, 0xa0ff0011u, 0xa0e40012u, 0xa0e4000bu
     };
+    if (!lighting_mode_d65()) setup[8] = 0xa0e4000bu; /* native c11 RGB */
     unsigned added = sizeof setup / sizeof *setup;
     uint32_t *out = (uint32_t *)realloc(sky,(*count+added)*sizeof *sky);
     if (!out) return sky;
