@@ -18,6 +18,10 @@ calls of 1/60 s), cadence-pass-through control 2.1461 (4 calls), exit 1; free fa
 -8.1773 / -8.1773 / plain -6.8144 mm. Bar 1e-4 relative. Inside a slot a sleeping body
 and a body in its no-gravity state get no force; cadence-gravity-always control wakes
 the sleeping body, exit 1. 30/60 Hz and unset: both providers pass through.
+Simple AI cadence: the skipped 120 Hz sample and the current sample reach both
+consumers. Steering is 0.1875 vs 0.25 with sampling disabled (exit 1).
+The three native input getters see the same means. Local-player and unset
+guest differences=0.
 Burnout start (006EF990) and tire update (006EE920 006EF1FE-006EF2B3 + 006DF6D0) are
 scaled only off the cadence; checked at 30 Hz: the 60 Hz breakaway slip 17.97581 m/s
 -> count 5, k 0.5087; 30 Hz plain count 6 k 0.4643, wrapped 5 / 0.5087,
@@ -57,8 +61,12 @@ FRAGMENTS = {
     '006F64A0': 'e3627b4d73bdd1d9799eb9bc9217e4cf3e94625bc22df2c18ffdb192fa6cc9d3',
     '006E8870': '9ae0a0ec77a196422564e3be33f6b6c43248f11e2e87063218cf7ca4fbedd456',
     '006E82B0': '4b1dd65b441a8a47072dceaf773d7ff5d18a011a14b6f5f76bc0e32ffc1d537c',
+    '0043BCE0': '893b77692b6edb3458c857615df553ba076dd5c7c6460eb13f2a84f89d53d109',
+    '0043BD00': 'f93d836e848755ed693bdc876aa674a29b90b3275c3939a09c25ebd42f563f5d',
+    '0043BCF0': '3824883863b1059e12112a405f19397abd1f2f6c03a5889ba1fb1d37164d3bc9',
 }
-CALLEES = {'0087EAC0', '00481AE0', '006A1C90', '006F64A0', '006E8870', '006E82B0'}
+CALLEES = {'0087EAC0', '00481AE0', '006A1C90', '006F64A0', '006E8870', '006E82B0',
+           '0043BCE0', '0043BD00', '0043BCF0'}
 # 006E8B40's linear step (006E8B8A-006E8BFF): v += dt F / m, torque x dt, x += dt v.
 BODY_STEP = ('    /* 006E8B8A:', '    /* 006E8BFF:',
              '149e3361a62c7ab2ae22e27364d54d1868e107e106b4df4ab193292c0bc28139')
@@ -109,6 +117,8 @@ HARNESS = r'''
 #include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
+/* Include the native busted-meter global at 01083BFC in the guest fixture. */
+enum { GUEST_BYTES = 0x1090000 };
 uint8_t *G;
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"SIMRATE CHECK %d: %s\n",__LINE__,#x); exit(1); } } while(0)
 static const uint32_t self=0x100000;
@@ -190,7 +200,7 @@ static Cpu cpu(void) {
     c.ebx=17;c.esi=29;c.edi=31;c.ebp=37;return c;
 }
 static void reset(void) {
-    memset(G,0,0xc00000);
+    memset(G,0,GUEST_BYTES);
     CONSTANTS
     MF32(0x9c2478)=1;MF32(0x9c248c)=0;
     M32(0xb4cfe0)=self;M32(self+0x28)=0x320000;M32(0x320004)=0x330000;
@@ -246,7 +256,7 @@ static void busted_task(void (*run)(Cpu*,void(*)(Cpu*)),uint32_t task,float dt) 
 /* Seconds for the meter to fill 0 to 5 or drain 3 to 0, think task at 15 Hz. */
 static double busted_time(void (*run)(Cpu*,void(*)(Cpu*)),int rate,int drain) {
     reset();METER_VALUES
-    M32(pursuit+0x3c)=think_task;M32(pursuit+0x40)=step_task;MF32(pursuit+0x2c0)=1;MF32(0xa83bfc)=0;
+    M32(pursuit+0x3c)=think_task;M32(pursuit+0x40)=step_task;MF32(pursuit+0x2c0)=1;MF32(0x1083bfc)=0;
     busted_factor=drain?0.0f:1.0f;MF32(pursuit+0x134)=drain?3.0f:0.0f;
     for(int k=1;k<100*rate;++k) {
         if((k-1)%(rate/15)==0)busted_task(run,think_task,1.0f/15);
@@ -275,6 +285,7 @@ uint64_t diag_idle_ns[IDLE_N];
 void gil_release(void) { CHECK(!released);released=1; }
 void gil_acquire(void) { CHECK(released);released=0; }
 int portmenu_hold(void) { return held; }
+int rt_path_hold(void) { return 0; }
 void portmenu_pass(Cpu *c) { (void)c; }
 double render_loop_limit_ms(void) { return limit_ms; }
 static kern_return_t fixture_wait(uint64_t deadline) {
@@ -375,44 +386,105 @@ static float cad_run(int wrapped,int hz,int steps,float up,float *v) {
     }
     *v=MF32(CAD_STATE+0x24);return MF32(CAD_STATE+0x14);
 }
+enum { AI_INPUT = 0x606000, AI_VTABLE = 0x607000, AI_SIM = 0x608000 };
+static float ai_seen[2][3];
+static Cpu ai_returned[2];
+static void ai_read(Cpu *c, unsigned consumer) {
+    void (*getters[])(Cpu *) = {native_0043BCE0, native_0043BD00, native_0043BCF0};
+    Cpu reader = cpu();
+    reader.ecx = M32(c->ecx + (consumer ? 0x54 : 0x108));
+    for (unsigned i = 0; i < 3; ++i) {
+        getters[i](&reader);
+        ai_seen[consumer][i] = (float)reader.st[reader.top];
+        x87_pop(&reader);
+    }
+    c->esp += 8;
+}
+static void ai_engine(Cpu *c) { ai_read(c, 0); }
+static void ai_simple(Cpu *c) { ai_read(c, 1); }
+
+static void ai_run(int wrapped, int hz, int steps, int local) {
+    cad_setup();
+    if (local) {
+        M32(0xA9FF5C) = 0x609000;
+        M32(0xA9FF64) = 1;
+        M32(0x609000) = 0x609108;
+        M32(0x609100) = AI_SIM;
+        M32(0x609108) = 0x609200;
+        M32(0x609204) = 0x0076E810;
+        M32(CAD_CHASSIS + 0x2c) = AI_SIM;
+    }
+    M32(CAD_CHASSIS + 0x54) = M32(CAD_ENGINE + 0x108) = AI_INPUT;
+    M32(CAD_CHASSIS + 0xd4) = 1;
+    M32(AI_INPUT) = AI_VTABLE;
+    M32(AI_VTABLE + 0x10) = 0x0043BCE0;
+    for (int tick = 0; tick <= steps; ++tick) {
+        ++carbon_step_count;
+        float command[] = {tick / 8.0f, 1.0f - tick / 8.0f, tick / 16.0f};
+        memcpy(G + AI_INPUT + 0xbc, command, sizeof command);
+        Cpu engine = cpu(), chassis = cpu();
+        engine.ecx = CAD_ENGINE;
+        chassis.ecx = CAD_CHASSIS;
+        MF32(engine.esp + 4) = 1.0f / hz;
+        if (wrapped) carbon_simrate_engine(&engine, ai_engine);
+        else ai_engine(&engine);
+        MF32(chassis.esp + 4) = 1.0f / hz;
+        if (wrapped) carbon_simrate_simple(&chassis, ai_simple);
+        else ai_simple(&chassis);
+        CHECK(engine.esp == 0x80008 && chassis.esp == 0x80008);
+        CHECK(!memcmp(G + AI_INPUT + 0xbc, command, sizeof command));
+        memcpy(&ai_returned[0], &engine, sizeof engine);
+        memcpy(&ai_returned[1], &chassis, sizeof chassis);
+    }
+}
+
 int main(void) {
     setenv("NFS_CARBON_PRECISE_PACE","0",1);  /* the plain absolute wait this fixture models */
-    G=calloc(1,0xc00000);CHECK(G);
-    int enabled=getenv("NFS_SIMHZ")!=NULL;
+    G=calloc(1,GUEST_BYTES);CHECK(G);
+    const char *preset = getenv("NFS_SIMHZ_PRESET"), *rate = getenv("NFS_SIMHZ");
+    int preset_on = preset && !strcmp(preset, "120");
+    int enabled = rate || preset_on;
     int hz=carbon_sim_hz();float step=1.0f/hz;
+    CHECK(carbon_simrate_enabled() == enabled);
+    if (preset_on) CHECK(hz == (rate ? atoi(rate) : 120));
     int cadence=hz>60&&hz%60==0;   /* these rates keep the force model on 1/60 s: the per-term scalings pass through */
     if(!enabled) {
         /* No guest byte changes added by any wrapper, including scratch stack. */
         void (*hooks[])(Cpu*,void(*)(Cpu*))={carbon_simrate_construct,carbon_simrate_task,carbon_simrate_batch,carbon_simrate_advance,carbon_simrate_intro};
         void (*native[])(Cpu*)={native_00764980,native_00760C70,native_00761150,native_0076ACE0,native_00769A20};
-        uint8_t *saved=malloc(0xc00000);CHECK(saved);
+        uint8_t *saved=malloc(GUEST_BYTES);CHECK(saved);
         for(int k=0;k<5;++k) {
-            reset();if(k==4)intro_setup();Cpu a=cpu();native[k](&a);memcpy(saved,G,0xc00000);
+            reset();if(k==4)intro_setup();Cpu a=cpu();native[k](&a);memcpy(saved,G,GUEST_BYTES);
             reset();if(k==4)intro_setup();Cpu b=cpu();hooks[k](&b,native[k]);
-            CHECK(!memcmp(&a,&b,sizeof a));CHECK(!memcmp(saved,G,0xc00000));
-            reset();memcpy(saved,G,0xc00000);b=cpu();hooks[k](&b,noop);
-            CHECK(!memcmp(saved,G,0xc00000));
+            CHECK(!memcmp(&a,&b,sizeof a));CHECK(!memcmp(saved,G,GUEST_BYTES));
+            reset();memcpy(saved,G,GUEST_BYTES);b=cpu();hooks[k](&b,noop);
+            CHECK(!memcmp(saved,G,GUEST_BYTES));
         }
         reset();intro_setup();for(int i=0;i<2;++i){Cpu c=cpu();carbon_simrate_intro(&c,native_00769A20);}
         printf("intro two-call count=%u (unset)\n",M32(self+0x41c));CHECK(M32(self+0x41c)==2);
         /* The busted wrapper adds nothing unset, even at 120 calls a second. */
         for(int drain=0;drain<2;++drain){
-            double a=busted_time(NULL,120,drain);memcpy(saved,G,0xc00000);
-            double b=busted_time(carbon_simrate_busted,120,drain);CHECK(a==b && !memcmp(saved,G,0xc00000));
+            double a=busted_time(NULL,120,drain);memcpy(saved,G,GUEST_BYTES);
+            double b=busted_time(carbon_simrate_busted,120,drain);CHECK(a==b && !memcmp(saved,G,GUEST_BYTES));
         }
         for(int r=60;r<=120;r+=60) {
-            float ka,kb;reset();uint32_t na=burnout_start(0,1.0f/r,7.38889f,&ka);memcpy(saved,G,0xc00000);
-            reset();uint32_t nb=burnout_start(1,1.0f/r,7.38889f,&kb);CHECK(na==nb && ka==kb && !memcmp(saved,G,0xc00000));
+            float ka,kb;reset();uint32_t na=burnout_start(0,1.0f/r,7.38889f,&ka);memcpy(saved,G,GUEST_BYTES);
+            reset();uint32_t nb=burnout_start(1,1.0f/r,7.38889f,&kb);CHECK(na==nb && ka==kb && !memcmp(saved,G,GUEST_BYTES));
         }
         for(int r=60;r<=120;r+=60) for(int f=0;f<2;++f) {
-            float ta,tb;reset();float wa=tire_run(0,r,f?0:1000,f?0.5f:0,f?10:0,f,&ta);memcpy(saved,G,0xc00000);
-            reset();float wb=tire_run(1,r,f?0:1000,f?0.5f:0,f?10:0,f,&tb);CHECK(wa==wb && ta==tb && !memcmp(saved,G,0xc00000));
+            float ta,tb;reset();float wa=tire_run(0,r,f?0:1000,f?0.5f:0,f?10:0,f,&ta);memcpy(saved,G,GUEST_BYTES);
+            reset();float wb=tire_run(1,r,f?0:1000,f?0.5f:0,f?10:0,f,&tb);CHECK(wa==wb && ta==tb && !memcmp(saved,G,GUEST_BYTES));
         }
         {
-            float va,vb,ya=cad_run(0,120,4,20000,&va);int calls=cad_chassis_calls+cad_engine_calls;memcpy(saved,G,0xc00000);
+            float va,vb,ya=cad_run(0,120,4,20000,&va);int calls=cad_chassis_calls+cad_engine_calls;memcpy(saved,G,GUEST_BYTES);
             float yb=cad_run(1,120,4,20000,&vb);
-            CHECK(ya==yb && va==vb && calls==cad_chassis_calls+cad_engine_calls && !memcmp(saved,G,0xc00000));
+            CHECK(ya==yb && va==vb && calls==cad_chassis_calls+cad_engine_calls && !memcmp(saved,G,GUEST_BYTES));
         }
+        Cpu native_ai[2];
+        ai_run(0, 120, 2, 0);memcpy(saved,G,GUEST_BYTES);memcpy(native_ai,ai_returned,sizeof native_ai);
+        ai_run(1, 120, 2, 0);CHECK(!memcmp(saved,G,GUEST_BYTES));
+        CHECK(!memcmp(native_ai,ai_returned,sizeof native_ai));
+        CHECK(ai_seen[0][0] == 0.25f && ai_seen[1][0] == 0.25f);
         free(saved);puts("unset byte differences=0");free(G);return 0;
     }
     reset();intro_setup();
@@ -559,6 +631,29 @@ int main(void) {
             CHECK(fabsf(yw-y60)<=1e-4f*fabsf(y60) && fabsf(vw-v60)<=1e-4f*fabsf(v60));
         } else CHECK(yw==yp && vw==vp && cad_chassis_calls==2*hz/60 && cad_engine_calls==2*hz/60);
     }
+    if (cadence) {
+        int steps = hz / 60;
+        ai_run(1, hz, steps, 0);
+        float steer = (steps + 1) / 16.0f;
+        printf("AI cadence hz=%d steer engine=%.4f simple=%.4f mean=%.4f\n",
+               hz, ai_seen[0][0], ai_seen[1][0], steer);
+        for (unsigned consumer = 0; consumer < 2; ++consumer) {
+            CHECK(ai_seen[consumer][0] == steer);
+            CHECK(ai_seen[consumer][1] == 1.0f - steer);
+            CHECK(ai_seen[consumer][2] == steer / 2.0f);
+        }
+        ai_run(0, hz, steps, 1);
+        uint8_t *saved = malloc(GUEST_BYTES);
+        CHECK(saved);
+        Cpu native_ai[2];
+        memcpy(saved,G,GUEST_BYTES);
+        memcpy(native_ai,ai_returned,sizeof native_ai);
+        ai_run(1, hz, steps, 1);
+        CHECK(!memcmp(saved,G,GUEST_BYTES));
+        CHECK(!memcmp(native_ai,ai_returned,sizeof native_ai));
+        free(saved);
+        CHECK(ai_seen[0][0] == steps / 8.0f && ai_seen[1][0] == steps / 8.0f);
+    }
     /* Inside a slot a sleeping body stays asleep and a body in its no-gravity state keeps it: nothing is added. */
     if(cadence) for(int state=0;state<2;++state) {
         float v;cad_run(1,hz,1,0,&v);cad_force[0]=0;
@@ -598,6 +693,9 @@ def main():
     import recomp
     image = json.loads(image_path.read_text())
     pe = recomp.PE(image['exe'], expected_sha256=image['sha256'])
+    # The native engine and chassis pass these two fields to the throttle getter.
+    assert pe.read(0x006E4440, 6).hex() == '8b8608010000'
+    assert pe.read(0x006EE44E, 3).hex() == '8b4b54'
     constants = (0x9EBB6C, 0x9EC0A8, 0x9CBC14, 0x9EBB68, 0x9E29C4, 0x9E250C)
     raw = b''.join(pe.read(a, 4) for a in constants)
     assert hashlib.sha256(raw).hexdigest() == 'aa1aae863e824bd54217da53db1617a6b25558d0289ede70ead23ba50a9802a7'
@@ -629,13 +727,13 @@ def main():
     feature = json.loads((PRIVATE / 'features/picture_09.json').read_text())
     assert feature['bindings']['carbon_simrate.c']['sha256'] == hashlib.sha256(source.encode()).hexdigest()
     hooks = json.loads((PRIVATE / 'hooks/picture_09.json').read_text())['hooks']
-    assert {r['address'] for r in hooks} == set(FRAGMENTS) - CALLEES | {'006BE570', '00449820', '006EE920', '00703A70', '006FFE60', '0045E690'}
+    assert {r['address'] for r in hooks} == set(FRAGMENTS) - CALLEES | {'006BE570', '00449820', '006EE920', '00703A70', '006FFE60', '00704620', '0045E690'}
     for row in hooks:
         witness = row['witness']
         assert hashlib.sha256(pe.read(int(row['address'],16), witness['length'])).hexdigest() == witness['sha256']
     for variant in ('good', 'pass-through', 'intro-pass-through', 'drift-pass-through', 'busted-pass-through',
                     'burnout-pass-through', 'tire-pass-through', 'cadence-pass-through', 'cadence-gravity-always',
-                    'realtime-pass-through'):
+                    'ai-latest-only', 'realtime-pass-through'):
         with tempfile.TemporaryDirectory(prefix='picture09-') as td:
             tmp = Path(td)
             selected = source
@@ -666,6 +764,10 @@ def main():
                 old = 'if (!carbon_simrate_enabled() || M32(0x00A99660u)) return;'
                 assert selected.count(old) == 1
                 selected = selected.replace(old, 'return;')
+            if variant == 'ai-latest-only':
+                old = 'if (!slot || !slot->ai_samples || slot->ai_input != input) {'
+                assert selected.count(old) == 1
+                selected = selected.replace(old, 'if (1) {')
             if variant == 'cadence-gravity-always':
                 old = '!M8(state + 0x5Du) && !(M8(state + 0x1Eu) & 2u) ? '
                 assert selected.count(old) == 1
@@ -678,11 +780,18 @@ def main():
             assert result.returncode == 0, result.stderr[-5000:]
             rates = ((None, '120', '30', '60', '480', 'bad', '120suffix') if variant == 'good' else
                      ('30',) if variant in ('burnout-pass-through', 'tire-pass-through') else ('120',))
-            for rate in rates:
-                env = dict(os.environ); env.pop('NFS_SIMHZ', None)
+            cases = [(rate, None) for rate in rates]
+            if variant == 'good':
+                cases += [(None, 'off'), (None, '120'), ('60', '120'), ('30', '120')]
+            for rate, preset in cases:
+                env = dict(os.environ)
+                env.pop('NFS_SIMHZ', None)
+                env.pop('NFS_SIMHZ_PRESET', None)
                 if rate is not None: env['NFS_SIMHZ'] = rate
+                if preset is not None: env['NFS_SIMHZ_PRESET'] = preset
                 result = subprocess.run([str(tmp / 'fixture')], env=env, capture_output=True, text=True)
-                print(variant, 'NFS_SIMHZ=' + str(rate), 'exit=' + str(result.returncode), result.stdout.strip())
+                print(variant, 'NFS_SIMHZ=' + str(rate), 'preset=' + str(preset),
+                      'exit=' + str(result.returncode), result.stdout.strip())
                 assert result.returncode == (0 if variant == 'good' else 1), result.stderr[-3000:]
     return 0
 

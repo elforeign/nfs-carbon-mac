@@ -319,6 +319,9 @@ static void render_hdr_world_copy(id<MTLTexture> source,id<MTLTexture> target){
     init += (PRIVATE/'game_hdrclip_init.h').read_text().replace('#include "carbon_ao.h"','static void carbon_ao_init(void){}\nstatic void carbon_ao_apply(void){}')
     init=init.replace('#include "carbon_lamplight.h"','static void carbon_lamplight_init(void){}\nstatic void carbon_lamplight_apply(void){}')
     init=init.replace('#include "rt_sun.h"','static int rt_sun_requested(void){return 0;}\nstatic int rt_sun_carbon_post(RenderTex *a,RenderTex *b,uint32_t c){return 0;}\nstatic int rt_sun_applied(void){return 0;}')
+    init=init.replace('#include "rt_path.h"',
+                      'int rt_path_requested(void){return 0;}\n'
+                      'int rt_path_carbon_post(RenderTex *a,RenderTex *b,uint32_t c){abort();}')
     extra=EXTRA.replace('INIT',init).replace('SELECT',(PRIVATE/'game_hdrclip_select.h').read_text()).replace('RESOLVE',resolve)
     extra=extra.replace('POST_COPY',(PRIVATE/'carbon_post_copy.h').read_text())
     harness=harness.replace('static Map blit_pipelines;',extra+'\nstatic Map blit_pipelines;')

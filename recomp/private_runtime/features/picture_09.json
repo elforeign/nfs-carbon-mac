@@ -20,7 +20,7 @@
   "bindings": {
     "carbon_simrate.c": {
       "source": "carbon_simrate.c",
-      "sha256": "4a3eed213a8a65b7e20a70b056412be92647b6ddfa4b8bcc15325aedc85ae342",
+      "sha256": "2d4525dc0e5d1ab5146ae61e6718ae9a8394e4a75d45236eda05002201051d2e",
       "functions": {
         "carbon_simrate_step": {
           "write": [

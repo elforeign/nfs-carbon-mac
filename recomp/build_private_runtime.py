@@ -281,6 +281,7 @@ def build(args, out, reuse):
     frameworks=target['frameworks']
     command=['clang',*map(str,objects),str(Path(args.archive).resolve()),*map(str,libs),'-lc++','-lz']
     for f in frameworks:command+=['-framework',f]
+    for f in target.get('weak_frameworks', ()):command+=['-weak_framework',f]
     command+=['-o',str(binary)]
     (out/'link_command.json').write_text(json.dumps(command,indent=2)+'\n')
     r=subprocess.run(command,capture_output=True,text=True)

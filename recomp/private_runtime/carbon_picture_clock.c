@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include "looppace.h"
 #include "pacewait.h"
+#include "rt_path.h"
 
 int carbon_simrate_enabled(void), carbon_sim_hz(void);
 void carbon_simrate_real_time(void);
@@ -126,7 +127,10 @@ void carbon_advance_real_time(Cpu *c, void (*original)(Cpu *)) {
 void carbon_prepare_real_timestep(Cpu *c, void (*original)(Cpu *)) {
     portmenu_pass(c);
     int held = portmenu_hold();
-    if (diag_on) { int postfx_ab_hold(void); held |= postfx_ab_hold(); }
+    if (diag_on) {
+        held |= postfx_ab_hold();
+        held |= rt_path_hold();
+    }
     /* The caller already updated its ticker. Consume time through the native
      * preparer even while held, then suppress its output (including debug dt). */
     original(c);

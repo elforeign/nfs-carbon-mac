@@ -4,6 +4,7 @@
 #include "rt_sun.h"
 /* Private native storage policy. Explicit On only; output composition is separate. */
 void render_float_scene_begin(void);
+#include "rt_path.h"
 static void carbon_hdr_composition_begin(void);
 static void float_scene_copy(uint32_t dst, MTLPixelFormat format);
 static void carbon_hdr_world_resolve(void);
@@ -116,11 +117,15 @@ void carbon_hdr_dispatch(Cpu *c,void (*original)(Cpu *)) {
     carbon_hdr_world_phase=0;
     if(float_scene_on)carbon_hdr_world_resolve();
     if(hdrclip_on)carbon_hdr_dispatch_begin();
-    if (!rt_sun_requested() ||
-        !rt_sun_carbon_post(carbon_hdr_rt(M32(0x00AB04F4u)),carbon_hdr_rt(M32(0x00AB04F8u)),M32(0x00B4AF90u)) ||
-        !rt_sun_applied())
-        carbon_ao_apply();
-    carbon_lamplight_apply();
+    int traced = rt_path_requested() &&
+        rt_path_carbon_post(carbon_hdr_rt(M32(0x00AB04F4u)),carbon_hdr_rt(M32(0x00AB04F8u)),M32(0x00B4AF90u));
+    if (!traced) {
+        if (!rt_sun_requested() ||
+            !rt_sun_carbon_post(carbon_hdr_rt(M32(0x00AB04F4u)),carbon_hdr_rt(M32(0x00AB04F8u)),M32(0x00B4AF90u)) ||
+            !rt_sun_applied())
+            carbon_ao_apply();
+        carbon_lamplight_apply();
+    }
     carbon_hdr_composition_begin();
     if (carbon_post_replay_enhanced) carbon_post_enhanced_dispatch(c, original);
     else original(c);

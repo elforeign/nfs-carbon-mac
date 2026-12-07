@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- **Busted scene:** its shaders are now prepared while the game loads, so the first busted scene no longer pauses to build them.
+
 ## 1.6.0
 
 - **HDR highlights:** with HDR on, bright highlights keep their detail instead of clipping to white.

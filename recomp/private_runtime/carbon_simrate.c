@@ -1,5 +1,7 @@
 /* Explicit fixed-step override. Without the override every hook delegates unchanged. */
 #include "host.h"
+#include "simrate_preset.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -10,7 +12,7 @@ static int carbon_rate_initialized, carbon_rate_enabled, carbon_rate_hz = 60;
 
 int carbon_sim_hz(void) {
     if (!carbon_rate_initialized) {
-        const char *e = getenv("NFS_SIMHZ");
+        const char *e = simrate_rate_setting();
         carbon_rate_enabled = e != NULL;
         int hz = e ? atoi(e) : 60;
         if (hz < 30 || hz > 480) hz = user32_display_hz();
@@ -18,6 +20,12 @@ int carbon_sim_hz(void) {
         if (hz > 480) hz = 480;
         carbon_rate_hz = hz;
         carbon_rate_initialized = 1;
+        if (simrate_preset_120()) {
+            int cadence = hz > 60 && hz % 60 == 0;
+            fprintf(stderr, "boot: Carbon 120 Hz preset: hz=%d fixed_step=1 real_time_carry=1 drift=%d busted=%d "
+                            "vehicle_cadence=%d rival_cadence=%d handover=%d tire_launch_scaling=%d\n",
+                    hz, hz > 60, hz != 60, cadence, cadence, cadence, hz != 60 && !cadence);
+        }
     }
     return carbon_rate_hz;
 }
@@ -260,6 +268,7 @@ void carbon_simrate_nis(Cpu *c, void (*original)(Cpu *)) {
         if ((double)now + MF32(self + 0x24u) < (double)end - 0.5 / hz || now >= end) { original(c); return; }
         carbon_nis_self = self;
         carbon_nis_held = 0;
+        if (diag_on && simrate_preset_120()) diag_event("simrate rolling-start handover: hz=%d hold=%d steps", hz, hold);
     }
     if (carbon_nis_held < hold) {
         MF32(self + 0x24u) = (float)(((double)end - now) / (hold - carbon_nis_held + 1));
@@ -348,10 +357,9 @@ void carbon_simrate_busted(Cpu *c, void (*original)(Cpu *)) {
     MF32(self + 0x138u) = cached;
 }
 
-/* At a whole multiple of 60 Hz the vehicle's force model keeps the native 1/60 s cadence. The chassis
- * behaviour 00703A70 (suspension, steering, tires 006EE920, drive forces) and the engine behaviour
- * 006FFE60 (drive train, wheel torque 006E3840) step once per 1/60 s slot, on its first step, with
- * dt x n (n = hz / 60 steps per slot); on the slot's other steps both are skipped.
+/* At a whole multiple of 60 Hz the vehicle's force model keeps the native 1/60 s cadence. Chassis
+ * 00703A70 and rival AI Simple chassis 00704620 share a slot with engine 006FFE60 (drive train,
+ * wheel torque 006E3840). Both step on the slot's first step with dt x n (n = hz / 60 steps per slot).
  * The body integrates on every step (006F64A0 -> 006E8B40: v += dt F / m, x += dt v), then clears force
  * and torque (state +0x50, +0x60) and, when awake (+0x5D == 0) with bit 1 of its flags clear (+0x1C,
  * sampled into +0x1E), puts in the next step's gravity: F.y = mass (+0x2C) x [[body + 0x38] + 0xE4]
@@ -364,7 +372,12 @@ void carbon_simrate_busted(Cpu *c, void (*original)(Cpu *)) {
 static int carbon_cadence_rate(void) {
     return carbon_simrate_enabled() && carbon_sim_hz() > 60 && carbon_sim_hz() % 60 == 0;
 }
-typedef struct { uint32_t car; uint64_t origin, step, chassis; } CarbonCadence;
+typedef struct {
+    uint32_t car;
+    uint64_t origin, step, chassis;
+    uint32_t ai_input, ai_samples;
+    float ai_sum[3];
+} CarbonCadence;
 static CarbonCadence carbon_cadence_cars[128];
 /* Diagnostics: chassis run/skipped, engine run/skipped, engine steps of cars without this chassis,
  * chassis steps that found a force other than the body's gravity. */
@@ -380,10 +393,10 @@ static void carbon_cadence_report(void) {
 /* The steps this call stands for (n); 0 inside a slot (skip). A car's slots count from its own first step
  * (a car that did not step on the previous step starts a new slot at once): that step settles the
  * suspension after a spawn and must run whole. Both behaviours hold the car at +0x40 (006FFE91, 00703A95)
- * and the engine steps first, so the pair shares one slot count; an engine whose car has another chassis
- * class (those step as on main) is left alone, which also leaves a car's very first engine step plain.
+ * and the engine steps first, so the pair shares one slot count. An engine uses the native step until
+ * its paired chassis joins the cadence.
  * Under the lockstep the count is the lockstep's own, which puts scripted input on slot starts. */
-static uint32_t carbon_cadence_steps(uint32_t self, int chassis) {
+static uint32_t carbon_cadence_steps(uint32_t self, int chassis, CarbonCadence **slot) {
     uint32_t n = (uint32_t)carbon_sim_hz() / 60u, car = M32(self + 0x40u) ? M32(self + 0x40u) : self;
     uint64_t k = carbon_lock_running && carbon_lock_ticks ? carbon_lock_ticks - 1u : carbon_step_count;
     CarbonCadence *s = NULL, *spare = NULL;
@@ -392,12 +405,59 @@ static uint32_t carbon_cadence_steps(uint32_t self, int chassis) {
         if (e->car == car) s = e;
         else if (!spare && (!e->car || e->step + 1u < k || e->step > k)) spare = e;
     }
-    if (!s && !(s = spare)) return 1;   /* more live cars than slots: this one steps as on main */
-    if (s->car != car || (s->step != k && s->step + 1u != k)) { s->car = car; s->origin = k; s->chassis = 0; }
+    if (!s) s = spare;
+    *slot = s;
+    if (!s) return 1;
+    if (s->car != car || (s->step != k && s->step + 1u != k))
+        *s = (CarbonCadence){ .car = car, .origin = k };
     s->step = k;
     if (chassis) s->chassis = k + 1u;   /* the step after this chassis step; 0: none yet */
     else if (!s->chassis || (s->chassis != k && s->chassis != k + 1u)) return 1;
     return (k - s->origin) % n ? 0 : n;
+}
+
+/* Simple can also be used by a local player under native AI control. The
+ * registered local-player interface's Simable is at -8 (0076E810 -> 0076E740). */
+static int carbon_cadence_local_player(uint32_t owner) {
+    uint32_t list = M32(0x00A9FF5Cu), count = M32(0x00A9FF64u);
+    if (!owner || !list || count > 2u) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t player = M32(list + 4u * i), vt = player ? M32(player) : 0;
+        if (player >= 8u && vt && M32(vt + 4u) == 0x0076E810u && M32(player - 8u) == owner) return 1;
+    }
+    return 0;
+}
+
+/* AI input getters 0043BCE0/0043BD00/0043BCF0 read steer, gas and brake
+ * at +BC/+C0/+C4. Simple suspension and the engine read the same interface
+ * (+0x54 and +0x108 respectively). The controller runs ahead of both, so the
+ * slot start can use its newest command plus the samples from skipped
+ * steps. Restore the native values before returning to the controller. */
+static void carbon_cadence_sample_ai(CarbonCadence *slot, uint32_t input) {
+    if (!slot->ai_samples || slot->ai_input != input) {
+        slot->ai_input = input;
+        slot->ai_samples = 0;
+        memset(slot->ai_sum, 0, sizeof slot->ai_sum);
+    }
+    for (uint32_t i = 0; i < 3; ++i) slot->ai_sum[i] += MF32(input + 0xBCu + 4u * i);
+    ++slot->ai_samples;
+}
+
+static void carbon_cadence_update(Cpu *c, void (*original)(Cpu *), uint32_t input,
+                                  const CarbonCadence *slot) {
+    if (!slot || !slot->ai_samples || slot->ai_input != input) {
+        original(c);
+        return;
+    }
+    uint32_t commands = input + 0xBCu;
+    uint32_t saved[3];
+    memcpy(saved, gptr(commands), sizeof saved);
+    for (uint32_t i = 0; i < 3; ++i) {
+        float *value = &MF32(commands + 4u * i);
+        *value = (*value + slot->ai_sum[i]) / (float)(slot->ai_samples + 1u);
+    }
+    original(c);
+    memcpy(gptr(commands), saved, sizeof saved);
 }
 static void carbon_cadence_add(Cpu *c, uint32_t body, const float *force) {
     uint32_t sp = c->esp, ecx = c->ecx, eax = c->eax;
@@ -408,17 +468,30 @@ static void carbon_cadence_add(Cpu *c, uint32_t body, const float *force) {
     call_guest(c, 0x006E8870u, 2, args);
     c->ecx = ecx; c->eax = eax; c->esp = sp;
 }
-void carbon_simrate_chassis(Cpu *c, void (*original)(Cpu *)) {
+static void carbon_simrate_suspension(Cpu *c, void (*original)(Cpu *), int simple) {
     if (!carbon_cadence_rate()) { original(c); return; }
-    uint32_t self = c->ecx, body = M32(self + 0xCCu);
+    uint32_t self = c->ecx, input = simple ? M32(self + 0x54u) : 0;
+    if (simple) {
+        uint32_t vt = input ? M32(input) : 0;
+        if (!vt || M32(vt + 0x10u) != 0x0043BCE0u || carbon_cadence_local_player(M32(self + 0x2Cu))) {
+            original(c);
+            return;
+        }
+    }
+    uint32_t body = M32(self + 0xCCu);
     uint32_t holder = body ? M32(body + 0x30u) : 0, state = holder ? M32(holder) : 0;
     uint32_t record = body ? M32(body + 0x38u) : 0;
-    /* Without +0xD0 or the body the original returns at once (00703A77-00703A8B). */
-    uint32_t n = carbon_cadence_steps(self, 1);
-    if (!M32(self + 0xD0u) || !state || !record) { original(c); return; }
+    CarbonCadence *slot;
+    uint32_t n = carbon_cadence_steps(self, 1, &slot);
+    if (!M32(self + 0xD0u) || !state || !record || (simple && !M32(self + 0xD4u))) {
+        if (slot) slot->ai_samples = 0;
+        original(c);
+        return;
+    }
     float gravity = !M8(state + 0x5Du) && !(M8(state + 0x1Eu) & 2u) ? MF32(record + 0xE4u) * MF32(state + 0x2Cu) : 0.0f;
     float add[6] = { 0.0f, -gravity, 0.0f, 0.0f, 0.0f, 0.0f };
     if (!n) {
+        if (input) carbon_cadence_sample_ai(slot, input);
         if (diag_on) ++carbon_cadence_stats[1];
         uint32_t sp = c->esp;
         /* 006E8870 wakes the body and ends its no-gravity state: only with gravity to take out. */
@@ -429,13 +502,19 @@ void carbon_simrate_chassis(Cpu *c, void (*original)(Cpu *)) {
     float before[6], extra = (float)(n - 1u);
     for (uint32_t i = 0; i < 6u; ++i) before[i] = MF32(state + (i < 3u ? 0x50u : 0x54u) + 4u * i);
     if (diag_on) {
+        static int rival_reported;
+        if (simple && !rival_reported && simrate_preset_120()) {
+            rival_reported = 1;
+            diag_event("simrate rival cadence: hz=%d chassis interval=%u steps", carbon_sim_hz(), n);
+        }
         ++carbon_cadence_stats[0];
         carbon_cadence_stats[5] += before[0] != 0.0f || before[1] != gravity || before[2] != 0.0f;
         carbon_cadence_gravity = MF32(record + 0xE4u);
         carbon_cadence_report();
     }
     MF32(c->esp + 4u) = MF32(c->esp + 4u) * (float)n;
-    original(c);
+    carbon_cadence_update(c, original, input, slot);
+    if (slot) slot->ai_samples = 0;
     int any = 0;
     for (uint32_t i = 0; i < 6u && n > 1u; ++i) {
         add[i] = (MF32(state + (i < 3u ? 0x50u : 0x54u) + 4u * i) - before[i] + (i == 1u ? gravity : 0.0f)) * extra;
@@ -443,13 +522,20 @@ void carbon_simrate_chassis(Cpu *c, void (*original)(Cpu *)) {
     }
     if (any) carbon_cadence_add(c, body, add);
 }
+void carbon_simrate_chassis(Cpu *c, void (*original)(Cpu *)) {
+    carbon_simrate_suspension(c, original, 0);
+}
+void carbon_simrate_simple(Cpu *c, void (*original)(Cpu *)) {
+    carbon_simrate_suspension(c, original, 1);
+}
 void carbon_simrate_engine(Cpu *c, void (*original)(Cpu *)) {
     if (!carbon_cadence_rate()) { original(c); return; }
-    uint32_t n = carbon_cadence_steps(c->ecx, 0);
+    CarbonCadence *slot;
+    uint32_t n = carbon_cadence_steps(c->ecx, 0, &slot);
     if (diag_on) { ++carbon_cadence_stats[n > 1u ? 2 : n ? 4 : 3]; carbon_cadence_report(); }
     if (!n) { c->esp += 8u; return; }
     MF32(c->esp + 4u) = MF32(c->esp + 4u) * (float)n;
-    original(c);
+    carbon_cadence_update(c, original, n > 1u ? M32(c->ecx + 0x108u) : 0, slot);
 }
 
 /* 006EE920 (tire update, this = tire; arg 5 dt) averages the wheel torque by 0.5

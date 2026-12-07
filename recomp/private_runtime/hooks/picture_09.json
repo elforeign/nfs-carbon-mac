@@ -134,6 +134,17 @@
       "job": "G2 Carbon cadence"
     },
     {
+      "address": "00704620",
+      "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
+      "witness": {
+        "start": "00704620",
+        "length": 16,
+        "sha256": "5687ccf3b0824da22a58f7393b2672823b4da18cda3b54583e389b8b42e62667"
+      },
+      "provider": "carbon_simrate_simple",
+      "job": "G2 Carbon AI cadence"
+    },
+    {
       "address": "0045E690",
       "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
       "witness": {

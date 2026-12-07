@@ -102,7 +102,47 @@
       "generated_data": null,
       "required_providers": []
     },
+    "g4_binaural.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "g4_live.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_hrir.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_headphones.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_headphone_live.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_headphone_room.h": {
       "class": "mw",
       "kind": "include",
       "targets": [],
@@ -840,6 +880,23 @@
       "constructors": "forbidden",
       "generated_data": null,
       "required_providers": []
+    },
+    "car_shadow_pace.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "car_shadow_pace_test.c": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": [],
+      "role": "auxiliary; not linked by either game runtime"
     },
     "car_shadow_msl.h": {
       "class": "mw",
@@ -2288,9 +2345,105 @@
       "generated_data": null,
       "required_providers": []
     },
+    "rt_quality.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_road.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_road.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_paint.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_paint.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "rt_sun.m": {
       "class": "mixed",
       "kind": "unit",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_raycost.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_raycost.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_gi.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_gi.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_gi_msl.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_path.m": {
+      "class": "mixed",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_path.h": {
+      "class": "mixed",
+      "kind": "include",
       "targets": ["mw-private", "mw-public", "private"],
       "constructors": "forbidden",
       "generated_data": null,
@@ -2864,6 +3017,14 @@
       "generated_data": null,
       "required_providers": []
     },
+    "simrate_all.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "simrate_brake.c": {
       "class": "mw",
       "kind": "unit",
@@ -2904,6 +3065,14 @@
         "mw-private",
         "mw-public"
       ],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_preset.h": {
+      "class": "shared",
+      "kind": "include",
+      "targets": [],
       "constructors": "forbidden",
       "generated_data": null,
       "required_providers": []
@@ -3902,6 +4071,7 @@
         "render_thread.m",
         "rt_scene.m",
         "rt_bounce.m",
+        "rt_path.m",
         "rt_sun.m",
         "rt_vehicles.m",
         "rt_world.m",
@@ -3970,6 +4140,7 @@
         "Security",
         "SystemConfiguration"
       ],
+      "weak_frameworks": ["MetalFX"],
       "required_providers": [
         "renderer",
         "win32",

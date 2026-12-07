@@ -66,6 +66,7 @@ int carbon_sim_hz(void) { return 60; }
 void carbon_simrate_real_time(void) {}
 void diag_event(const char *fmt,...) { (void)fmt; }
 void diag_warp_pass(Cpu *c) { (void)c; }
+int rt_path_hold(void) { return 0; }
 static int is_open, sound_calls;
 static uint64_t fake_now=1000000000ull, waited;
 static uint64_t reacquire_ns;

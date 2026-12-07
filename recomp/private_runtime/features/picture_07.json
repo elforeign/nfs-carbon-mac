@@ -115,7 +115,7 @@
     },
     "game_hdrclip_init.h": {
       "source": "game_hdrclip_init.h",
-      "sha256": "c1878b181735114c0389aae0f441504829fbb32e72f8df7e876a00734655dd5e",
+      "sha256": "514b4d59cf96e2fe425b596c8bbd1c2c7f2a9577d1d85e5a71e0ae7ab20a2ef2",
       "functions": {}
     },
     "game_hdrclip_select.h": {
