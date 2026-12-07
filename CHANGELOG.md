@@ -3,6 +3,7 @@
 ## 1.6.1
 
 - **Busted scene:** its shaders are now prepared while the game loads, so the first busted scene no longer pauses to build them.
+- **Updating:** fixed a rare update failure reported right after a successful update.
 
 ## 1.6.0
 
