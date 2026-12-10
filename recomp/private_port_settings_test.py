@@ -55,6 +55,12 @@ SETTINGS_ROWS = {
     'graphics.carbon_ao': {'apply': 'carbon_ao_set'},
     'graphics.carbon_envcube': {'apply': 'carbon_envcube_apply'},
     'graphics.carbon_reflect_hdr': {'apply': 'carbon_port_reflection_apply'},
+    'graphics.carbon_lamplight': {},
+    'graphics.h_rt': {},
+    'graphics.rt_info': {'value_text': 'carbon_rt_info'},
+    'graphics.carbon_rt_sun': {'needs': 'carbon_need_replaced'},
+    'graphics.carbon_rt_bounce': {'needs': 'carbon_need_bounce'},
+    'graphics.carbon_path_trace': {},
     'graphics.daynight': {},
     'graphics.daynight_mode': {},
     'graphics.daynight_hour': {},
@@ -79,6 +85,9 @@ SETTINGS_PROVIDERS = {
     'carbon_devrows_nitrous': 'carbon_devrows.c',
     'carbon_devrows_speedbreaker': 'carbon_devrows.c',
     'carbon_port_preset_get': 'carbon_port_settings.h',
+    'carbon_rt_info': 'carbon_port_settings.h',
+    'carbon_need_replaced': 'carbon_port_settings.h',
+    'carbon_need_bounce': 'carbon_port_settings.h',
     'carbon_port_preset_apply': 'carbon_port_settings.h',
 }
 SETTINGS_FIXTURE = """
@@ -90,6 +99,8 @@ void portmenu_status(const char *fmt, ...) { (void)fmt; }
 void carbon_envcube_apply(int v) { (void)v; }
 void carbon_coat_refresh_cache(void) {}
 void carbon_ao_set(int v) { (void)v; }
+int rt_menu_ray_tracing(void) { return 1; }
+int rt_menu_path_tracing(void) { return 1; }
 void private_carbon_limiter_set(int v) { (void)v; }
 void carbon_audio_surround_set(int v) { (void)v; }
 int carbon_audio_surround_get(void) { return 1; }

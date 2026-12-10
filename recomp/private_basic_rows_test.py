@@ -1,5 +1,5 @@
-"""Basic F10 rows: baseline 54 rows / VRR=-1; good 56 rows / VRR=0,1.
-Removed registration: good exit=0 (56) / broken exit=1 (54 versus 56).
+"""Basic F10 rows: baseline 60 rows / VRR=-1; good 62 rows / VRR=0,1.
+Removed registration: good exit=0 (62) / broken exit=1 (60 versus 62).
 Removed include: compiler rejects the missing initializer. Shared restart body
 under BOOT_BACKGROUND=1: two refusals, zero saves/confirmation/termination/state
 changes. Selected callback closure has zero disabled dependencies. No game runs.
@@ -48,7 +48,9 @@ EXPECTED_IDS = (
     'controls.pads', 'gameplay.traffic_density', 'gameplay.cheat_nitrous', 'gameplay.cheat_speedbreaker',
     'gameplay.cheat_crew', 'world.carbon_minimap', 'audio.carbon_surround',
     'graphics.look_preset', 'graphics.carbon_coat', 'graphics.carbon_materials', 'graphics.carbon_ao',
-    'graphics.carbon_envcube', 'graphics.carbon_reflect_hdr', 'graphics.daynight', 'graphics.daynight_mode', 'graphics.daynight_hour',
+    'graphics.carbon_envcube', 'graphics.carbon_reflect_hdr',
+    'graphics.carbon_lamplight', 'graphics.h_rt', 'graphics.rt_info', 'graphics.carbon_rt_sun', 'graphics.carbon_rt_bounce',
+    'graphics.carbon_path_trace', 'graphics.daynight', 'graphics.daynight_mode', 'graphics.daynight_hour',
     'audio.carbon_limiter', 'audio.carbon_pos_layout', 'controls.adaptive_triggers',
     'gameplay.skip_movies', 'gameplay.heat', 'gameplay.no_catchup', 'gameplay.starting_bonus', 'gameplay.skip_prologue',
     'gameplay.cash_20000', 'gameplay.cash_50000', 'gameplay.cash_100000', 'gameplay.cash_amount', 'gameplay.language', 'gameplay.markers',
@@ -126,6 +128,8 @@ void portmenu_status(const char *format, ...) {
 void carbon_envcube_apply(int v) { (void)v; }
 void carbon_coat_refresh_cache(void) {}
 void carbon_ao_set(int v) { (void)v; }
+int rt_menu_ray_tracing(void) { return 1; }
+int rt_menu_path_tracing(void) { return 1; }
 void carbon_audio_surround_set(int v) { (void)v; }
 int carbon_audio_surround_get(void) { return 1; }
 void private_carbon_limiter_set(int v) { (void)v; }
@@ -164,10 +168,10 @@ int main(int argc, char **argv) {
     CHECK(argc==2); int expected_vrr=atoi(argv[1]);
     CHECK(settings_count()==0 && settings_get("graphics.variable_refresh")==-1);
     private_settings_init();
-    printf("rows=%d expected=56\n",settings_count());
-    CHECK(settings_count()==56);
+    printf("rows=%d expected=62\n",settings_count());
+    CHECK(settings_count()==62);
     const char *expected[]={ /* EXPECTED_IDS */ };
-    for(int i=0;i<55;++i) CHECK(!strcmp(settings_at(i)->id,expected[i]));
+    for(int i=0;i<61;++i) CHECK(!strcmp(settings_at(i)->id,expected[i]));
     settings_init();
     CHECK(settings_get("graphics.variable_refresh")==expected_vrr);
     Setting *vrr=settings_find("graphics.variable_refresh"), *restart=settings_find("diag.restart_game");
@@ -240,9 +244,9 @@ def compiled_rows(td):
     settings.write_text(original.replace('    private_basic_rows_init();', ''))
     result = build(); assert result.returncode == 0, result.stderr[-4000:]
     result = run(0)
-    assert result.returncode == 1 and 'rows=54 expected=56' in result.stdout, result.stdout + result.stderr
-    assert 'settings_count()==56' in result.stderr, result.stderr
-    print('negative registration: good exit=0 rows=56 / broken exit=1 rows=54 expected=56')
+    assert result.returncode == 1 and 'rows=60 expected=62' in result.stdout, result.stdout + result.stderr
+    assert 'settings_count()==62' in result.stderr, result.stderr
+    print('negative registration: good exit=0 rows=56 / broken exit=1 rows=60 expected=62')
     settings.write_text(original.replace('#include "game_basic_rows.h"', ''))
     result = build()
     assert result.returncode != 0 and 'private_basic_rows_init' in result.stderr, result.stderr[-4000:]

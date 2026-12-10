@@ -25,7 +25,8 @@ static void carbon_port_preset_apply(int value) {
     if (pending < 0) portmenu_status("No saved picks yet: change a graphics row first.");
     else if (!pending) portmenu_status("Look applied.");
     else {
-        static const char *const ids[] = {"graphics.daynight"};
+        static const char *const ids[] = {"graphics.daynight", "graphics.carbon_lamplight", "graphics.carbon_rt_sun", "graphics.carbon_rt_bounce",
+                                          "graphics.carbon_path_trace"};
         char names[256] = "";
         for (unsigned i=0; i<sizeof ids/sizeof *ids; ++i) {
             Setting *s=settings_find(ids[i]);
@@ -72,6 +73,16 @@ static Setting carbon_lan_port_rows[] = {
      .type=SET_ACTION, .pref="", .apply=carbon_lan_menu_leave},
 };
 
+int rt_menu_ray_tracing(void), rt_menu_path_tracing(void);   // rt_path.m
+static int carbon_path_on(void) { return settings_get("graphics.carbon_path_trace") == 1; }
+static const char *carbon_need_replaced(void) { return carbon_path_on() ? "Path tracing replaces this" : NULL; }
+static const char *carbon_need_bounce(void) {
+    // Bounce traces the world ray scene, which only the sun shadows build here.
+    return carbon_path_on() ? "Path tracing replaces this" : settings_get("graphics.daynight") == 0 ? "Needs Day-night lighting" :
+           settings_get("graphics.carbon_rt_sun") == 0 ? "Needs Ray-traced sun shadows" : NULL;
+}
+static void carbon_rt_info(char *buf, int n) { snprintf(buf, (size_t)n, "needs a Mac with an M3 chip or later"); }
+
 static Setting carbon_port_rows[] = {
     {.id="controls.pads", .category=SET_CONTROLS, .order=35, .label="Controllers",
      .help="2 adds Split Screen to Quick Race's Game Mode choice. Restart to apply.",
@@ -117,6 +128,22 @@ static Setting carbon_port_rows[] = {
     {.id="graphics.carbon_reflect_hdr", .category=SET_PICTURE, .order=65, .label="Real reflections",
      .help="Street lamps show in the car paint; needs Car lacquer. Applies now.",
      .type=SET_TOGGLE, .values=carbon_port_bool, .def=1, .env="NFS_CARBON_REFLECT_HDR", .live_env=1, .apply=carbon_port_reflection_apply},
+    {.id="graphics.carbon_lamplight", .category=SET_PICTURE, .order=75, .label="Street-lamp light pools",
+     .help="Street lamps throw coloured pools of light on the road at night. No measurable fps cost (159 vs 158 fps at 4K). Needs restart.",
+     .type=SET_TOGGLE, .values=carbon_port_switch, .def=1, .env="NFS_CARBON_LAMPLIGHT", .restart=1},
+    {.id="graphics.h_rt", .category=SET_PICTURE, .order=95, .label="Ray tracing",
+     .help="Needs an M3 or later Mac. Each change needs a restart.", .type=SET_HEADING},
+    {.id="graphics.rt_info", .category=SET_PICTURE, .order=96, .label="Ray tracing", .type=SET_INFO, .pref="",
+     .value_text=carbon_rt_info, .hidden=1},
+    {.id="graphics.carbon_rt_sun", .category=SET_PICTURE, .order=96, .label="Ray-traced sun shadows",
+     .help="Sharp, accurate sun and moon shadows with contact shading. About 23 fps at 4K at night (159 to 136). Needs restart.",
+     .type=SET_TOGGLE, .values=carbon_port_bool, .def=0, .env="NFS_RT_SUN_SHADOWS", .restart=1, .needs=carbon_need_replaced},
+    {.id="graphics.carbon_rt_bounce", .category=SET_PICTURE, .order=97, .label="Bounce light (experimental)",
+     .help="Light bounces off nearby walls and roads. About 12 fps at 4K at night (136 to 124). Needs restart.",
+     .type=SET_TOGGLE, .values=carbon_port_bool, .def=0, .env="NFS_RT_BOUNCE", .restart=1, .needs=carbon_need_bounce},
+    {.id="graphics.carbon_path_trace", .category=SET_PICTURE, .order=98, .label="Path tracing (experimental)",
+     .help="Full path-traced lighting in races, rebuilt to 4K with MetalFX. Cuts frame rate to about a third (158 to 45 fps at 4K). Single player, SDR, Anti-aliasing off. Needs restart.",
+     .type=SET_TOGGLE, .values=carbon_port_bool, .def=0, .env="NFS_PATH_TRACE", .restart=1},
     {.id="graphics.daynight", .category=SET_PICTURE, .order=70, .label="Day-night lighting",
      .help="Enable the daylight clock, sky, fog, car lighting and lamps. Restart to apply.",
      .type=SET_TOGGLE, .values=carbon_port_switch, .def=1, .env="NFS_DAYNIGHT", .restart=1},
@@ -143,6 +170,12 @@ static Setting carbon_port_rows[] = {
 static void carbon_port_settings_init(void) {
     for (unsigned i=0; i<sizeof carbon_lan_port_rows/sizeof *carbon_lan_port_rows; ++i)
         settings_add(&carbon_lan_port_rows[i]);
-    for (unsigned i=0; i<sizeof carbon_port_rows/sizeof *carbon_port_rows; ++i)
-        settings_add(&carbon_port_rows[i]);
+    int rt=rt_menu_ray_tracing(), path=rt_menu_path_tracing();
+    for (unsigned i=0; i<sizeof carbon_port_rows/sizeof *carbon_port_rows; ++i) {
+        Setting *s=&carbon_port_rows[i];
+        if (!strcmp(s->id,"graphics.carbon_rt_sun") || !strcmp(s->id,"graphics.carbon_rt_bounce")) s->hidden=!rt;
+        if (!strcmp(s->id,"graphics.carbon_path_trace")) s->hidden=!path;
+        if (!strcmp(s->id,"graphics.rt_info")) s->hidden=rt;
+        settings_add(s);
+    }
 }

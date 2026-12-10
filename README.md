@@ -8,6 +8,8 @@ Setup builds the game on your Mac with native graphics, sound and controller sup
 > movies, tracks or textures.** Setup builds the game on **your** Mac from **your** game files. Nothing it builds is
 > meant to be shared, and nothing is uploaded.
 
+**Who publishes this:** an unofficial fan project, not Electronic Arts. It needs your own PC game (the version 1.4 PC `NFSC.exe`). The only official download is this repository's [Releases page](https://github.com/elforeign/nfs-carbon-mac/releases); copies from anywhere else are not ours. Report security or privacy problems privately with [Report a vulnerability](https://github.com/elforeign/nfs-carbon-mac/security/advisories/new).
+
 Watch the demo: [Carbon on a Mac (YouTube)](https://www.youtube.com/watch?v=Hp7fy4FyHwc).
 
 ## What you need

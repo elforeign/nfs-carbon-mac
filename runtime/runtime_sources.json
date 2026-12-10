@@ -150,6 +150,22 @@
       "generated_data": null,
       "required_providers": []
     },
+    "g4_headtrack.h": {
+      "class": "mw",
+      "kind": "include",
+      "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "g4_head_motion.m": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": ["mw-private", "mw-public"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
     "g4_dry.c": {
       "class": "mw",
       "kind": "unit",
