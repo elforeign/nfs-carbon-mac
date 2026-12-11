@@ -65,6 +65,7 @@ int carbon_simrate_enabled(void) { return 0; }
 int carbon_sim_hz(void) { return 60; }
 void carbon_simrate_real_time(void) {}
 void diag_event(const char *fmt,...) { (void)fmt; }
+void diag_wait_for_crash(void) {}
 void diag_warp_pass(Cpu *c) { (void)c; }
 int rt_path_hold(void) { return 0; }
 static int is_open, sound_calls;

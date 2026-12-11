@@ -131,6 +131,16 @@ const char *diag_symbol(uint32_t a, uint32_t *off) { if(off)*off=0;return NULL; 
 // ---------------- reports ----------------
 #include "diag_threads.h"
 
+static _Atomic int fatal_signal;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "fatal signal state must be lock-free");
+
+void diag_wait_for_crash(void) {
+    if (!atomic_load_explicit(&fatal_signal, memory_order_relaxed)) return;
+    // Let the reporter sample this thread after releasing the guest lock.
+    gil_release();
+    for (;;) pause();
+}
+
 void threads_wait_desc(uint32_t tid, char *buf, size_t n);   // threads.c
 static void guest_state(FILE *f, Cpu *c, uint32_t tid) { /* Unsupported engine diagnostic. */ }
 // Writes host backtraces for all game threads and the event ring; guest state is unsupported.
@@ -159,7 +169,14 @@ void diag_report(const char *file, const char *why) {
     if (!strcmp(file, "crash.txt") || !strncmp(file, "hang", 4)) report_auto(why, path);
 }
 
-static void crash_signal(int sig) { /* Unsupported engine diagnostic. */ }
+static void crash_signal(int sig) {
+    if (atomic_exchange_explicit(&fatal_signal, sig, memory_order_relaxed)) _exit(128 + sig);
+    __atomic_store_n(&exiting, 1, __ATOMIC_RELEASE);
+    char why[64];
+    snprintf(why, sizeof why, "crash: signal %d", sig);
+    diag_report("crash.txt", why);
+    _exit(128 + sig);
+}
 
 // ---------------- game-thread CPU profiles: profile_N.txt, profile_session.txt ----------------
 #include "diag_profile.h"
@@ -419,10 +436,12 @@ void diag_frame(uint64_t frame, uint64_t draws) {
 uint64_t diag_current_frame(void) { return __atomic_load_n(&frame_now, __ATOMIC_ACQUIRE); }
 
 void diag_init(void) {
+    signal(SIGSEGV, crash_signal); signal(SIGBUS, crash_signal);
     diag_warp_init();
     diag_dir = getenv("BOOT_DIAG");
     if (!diag_dir) return;
     diag_on = 1;
+    signal(SIGILL, crash_signal); signal(SIGFPE, crash_signal);
     mkdir(diag_dir, 0755);
     char path[4096];
     snprintf(path, sizeof path, "%s/events.log", diag_dir);

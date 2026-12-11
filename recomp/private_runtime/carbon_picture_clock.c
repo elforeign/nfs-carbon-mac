@@ -125,6 +125,8 @@ void carbon_advance_real_time(Cpu *c, void (*original)(Cpu *)) {
 }
 
 void carbon_prepare_real_timestep(Cpu *c, void (*original)(Cpu *)) {
+    void diag_wait_for_crash(void);
+    diag_wait_for_crash();
     portmenu_pass(c);
     int held = portmenu_hold();
     if (diag_on) {

@@ -275,6 +275,7 @@ static void intro_setup(void) {
 #include <mach/mach_time.h>
 #include <mach/kern_return.h>
 int diag_on;
+void diag_wait_for_crash(void) {}
 void diag_warp_pass(Cpu *c) { (void)c; }
 static uint64_t fake_now=1000000000ull, waited;
 static int released, waits, held;

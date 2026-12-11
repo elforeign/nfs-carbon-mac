@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2
+
+- **Crash reports:** if the game crashes, it now stops right away while it saves the crash report.
+
 ## 1.7.1
 
 - **Rear-view mirror:** no longer spills outside its frame at 4K.

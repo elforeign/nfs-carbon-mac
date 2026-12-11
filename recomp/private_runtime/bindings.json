@@ -48,7 +48,7 @@
     },
     "game_diagnostics.h": {
       "source": "game_diagnostics.h",
-      "sha256": "c9057e81eccb4162ef781b63d021df0180f3f780113821237add386e737c341f",
+      "sha256": "45e4224ae9b21d553308c63bf36d4806ca9b3643ed2d05856e97b8747a8c6c82",
       "functions": {
         "diag_warp_pass": {
           "read": [
