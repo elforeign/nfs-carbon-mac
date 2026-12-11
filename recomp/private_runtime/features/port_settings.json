@@ -45,7 +45,7 @@
   "bindings": {
     "carbon_port_settings.h": {
       "source": "carbon_port_settings.h",
-      "sha256": "ada848c1139fc438ebbc1c1e2550979bb4d12691e86353030604351c99266081",
+      "sha256": "64f84c671c7403e28fc9a82cc90e0cb253a7041cc82671cb2cc2b62a0ad5d2be",
       "functions": {}
     },
     "carbon_devrows.c": {

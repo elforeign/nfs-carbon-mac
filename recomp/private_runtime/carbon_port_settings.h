@@ -1,5 +1,6 @@
 /* Port additions only; native Video and Audio retain their own preferences. */
 #include "settings.h"
+#include "rt_quality.h"
 void carbon_lan_menu_host(int), carbon_lan_menu_browse(int), carbon_lan_menu_leave(int);
 void carbon_lan_menu_status(char *,int);
 void portmenu_status(const char *, ...);
@@ -170,10 +171,13 @@ static Setting carbon_port_rows[] = {
 static void carbon_port_settings_init(void) {
     for (unsigned i=0; i<sizeof carbon_lan_port_rows/sizeof *carbon_lan_port_rows; ++i)
         settings_add(&carbon_lan_port_rows[i]);
-    int rt=rt_menu_ray_tracing(), path=rt_menu_path_tracing();
+    int rt=rt_menu_ray_tracing(), path=rt_menu_path_tracing(), quality=rt_quality_requested();
     for (unsigned i=0; i<sizeof carbon_port_rows/sizeof *carbon_port_rows; ++i) {
         Setting *s=&carbon_port_rows[i];
-        if (!strcmp(s->id,"graphics.carbon_rt_sun") || !strcmp(s->id,"graphics.carbon_rt_bounce")) s->hidden=!rt;
+        if (!strcmp(s->id,"graphics.carbon_rt_sun") || !strcmp(s->id,"graphics.carbon_rt_bounce")) {
+            s->hidden=!rt;
+            s->def=quality;
+        }
         if (!strcmp(s->id,"graphics.carbon_path_trace")) s->hidden=!path;
         if (!strcmp(s->id,"graphics.rt_info")) s->hidden=rt;
         settings_add(s);

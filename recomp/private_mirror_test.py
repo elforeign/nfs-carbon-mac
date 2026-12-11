@@ -1,11 +1,9 @@
-"""Original mirror quad versus the independently decoded HUD canvas.
+"""Replay the retail mirror mask over the native Quick Race HUD frame art.
 
-4K quad edge error: repaired 0 px; original full viewport 195 px (exit 1).
-The original viewport fragment is pinned below; no history or game run needed.
-Notch HUD canvas: old composite/frame Y error 133.52 px (exit 5).
-Native Quick Race qr.3.1:0:7, f21000 at 3456x2234: main spills 1,446 px,
-the fitted composite spills 0 px. The 16:9 and notch-off viewports match
-main byte for byte.
+Previous viewport at 4K (f21000): 1,974 px spill.
+Previous notch viewport at 3456x2234 (f22000): 1.54% retail aspect error.
+Fitted viewport at both sizes: 0 px spill, 0 px uncovered, 0.83% max aspect error.
+The old full-width quad also misses the 4K retail canvas by 195 px.
 """
 from pathlib import Path
 import hashlib
@@ -30,29 +28,6 @@ ORIGINAL = '''    float vpz0, vpz1;
     memcpy(&vpz0, &dev.viewport[4], 4); memcpy(&vpz1, &dev.viewport[5], 4);
     MTLViewport vp = {dev.viewport[0], dev.viewport[1], dev.viewport[2], dev.viewport[3], vpz0, vpz1};
 '''
-
-OLD_NOTCH_CANVAS = '''{
-    // RVMPIP rvm vs_2_0 / vs_1_1; neither reads WorldViewProj.
-    if (shader != 0xE3D503E829EB7702ull && shader != 0x2406D3EEEE369C38ull) return vp;
-    double width = vp.height * (4.0 / 3.0);
-    if (width > 0 && width < vp.width) {
-        vp.originX += (vp.width - width) * 0.5;
-        vp.width = width;
-    }
-    return vp;
-}'''
-assert hashlib.sha256(OLD_NOTCH_CANVAS.encode()).hexdigest() == '1edbdc2c2f1d75f0bf596d8a72ac96da186e190dfd8b033fafbe4e9b254a8e6f'
-
-MAIN_NOTCH_CANVAS = '''    if (ky < 1.0) {   // the notch-safe race HUD uses a smaller centered canvas
-        double width = vp.width * carbon_fe_kx(), height = vp.height * ky;
-        vp.originX += (vp.width - width) * 0.5;
-        vp.originY += (vp.height - height) * 0.5;
-        vp.width = width; vp.height = height;
-        return vp;
-    }
-'''
-assert hashlib.sha256(MAIN_NOTCH_CANVAS.encode()).hexdigest() == '3158d8af3788a65ca71b8692918138870828b4644552adefc1e097184271a0b2'
-
 
 def mirror_art(path):
     bundle = path.read_bytes()
@@ -104,9 +79,23 @@ def quad_alpha(texels, box, x, y, flip_x=False):
     return covered & (u >= 0) & (u <= 1) & (v >= 0) & (v <= 1)
 
 
-def f21000_spill(mask, frame, viewport):
-    width, height = 3456, 2234
-    x, y = np.meshgrid(np.arange(1000, 2456) + 0.5, np.arange(65, 645) + 0.5)
+# Centered retail HUD height and frame Y bounds from IDI_FE_FX in live
+# native Quick Race captures. Both captures have the same frame X bounds.
+CAPTURES = {
+    (3840, 2160): (2160, 0.516875, 1.05021),
+    (3456, 2234): (1944, 0.449778, 0.913879),
+}
+
+
+def captured_frame_counts(mask, frame, size, viewport):
+    width, height = size
+    hud_height, frame_bottom, frame_top = CAPTURES[size]
+    frame_right = (0.00117189, frame_bottom, 0.301172, frame_top)
+    frame_left = (-0.298828, frame_bottom, 0.00117189, frame_top)
+    hud_top = (height - hud_height) / 2
+    hud_left = (width - hud_height * 4 / 3) / 2
+    x, y = np.meshgrid(np.arange(width // 4, width * 3 // 4) + 0.5,
+                       np.arange(-height // 10, height // 3) + 0.5)
 
     def quad(x0, y0, w, h, bounds):
         left, bottom, right, top = bounds
@@ -116,17 +105,24 @@ def f21000_spill(mask, frame, viewport):
                 x0 + (1 + right + 1 / width) * w / 2,
                 y0 + (1 - bottom + 1 / height) * h / 2)
 
-    # The two IDI_FE_FX frame draws from draws_21000.txt, in draw order.
-    right = quad(0, 0, width, height, (0.00117189, 0.449778, 0.301172, 0.913879))
-    left = quad(0, 0, width, height, (-0.298828, 0.449778, 0.00117189, 0.913879))
-    border = quad_alpha(frame, right, x, y) | quad_alpha(frame, left, x, y, flip_x=True)
+    border = (quad_alpha(frame, quad(0, 0, width, height, frame_right), x, y) |
+              quad_alpha(frame, quad(0, 0, width, height, frame_left), x, y, flip_x=True))
     outside = Image.frombytes('L', border.shape[::-1], border.astype(np.uint8).tobytes())
     ImageDraw.floodfill(outside, (0, 0), 2)
     mirror = quad(*viewport, (-0.40625, 0.629166722, 0.40625, 0.920833349))
+    x0, y0, x1, y1 = mirror
+    assert x.min() < x0 < x1 < x.max() and y.min() < y0 < y1 < y.max()
     mask_on = quad_alpha(mask, mirror, x, y, flip_x=True)
     outline = np.asarray(outside)
-    assert np.any(outline == 0) and np.all(mask_on[outline == 0]), 'mirror opening must stay covered'
-    return np.count_nonzero(mask_on & (outline == 2))
+    assert np.any(outline == 0), 'missing mirror opening from retail frame art'
+    spill = np.count_nonzero(mask_on & (outline == 2))
+    gaps = np.count_nonzero(~mask_on & (outline == 0))
+    off_canvas = np.count_nonzero(mask_on & ((x < hud_left) | (x >= width - hud_left) |
+                                            (y < hud_top) | (y >= height - hud_top)))
+    aspect = (x1 - x0) / (y1 - y0)
+    # 260:70 is the retail quad, and 256:70 fits the frame at the original quad height.
+    aspect_error = max(abs(aspect / reference - 1) for reference in (260 / 70, 256 / 70))
+    return spill, gaps, off_canvas, aspect_error
 
 
 def main():
@@ -141,8 +137,6 @@ def main():
         print('SKIP: native Carbon mirror art absent')
         return 3
     mask, frame = mirror_art(art)
-    main_notch = OLD_NOTCH_CANVAS.replace('    double width =',
-        '    double ky = carbon_fe_ky();\n' + MAIN_NOTCH_CANVAS + '    double width =', 1)
     source = r'''
 #include <math.h>
 #include <stdint.h>
@@ -157,57 +151,32 @@ static MTLViewport original(void) {
 ''' + ORIGINAL + r'''    return vp;
 }
 static MTLViewport corrected(MTLViewport vp,uint64_t shader) ''' + production + r'''
-static MTLViewport old_notch(MTLViewport vp,uint64_t shader) ''' + OLD_NOTCH_CANVAS + r'''
-static MTLViewport main_notch(MTLViewport vp,uint64_t shader) ''' + main_notch + r'''
-int main(int argc,char **argv) {
-    int broken=argc>1 && argv[1][0]=='b';
-    // 00750C30/00750B30: x = +/-0.40625, y = .6291667.. .9208333.
-    // HUD FE projection applies (4/3)/aspect to x independently of this quad.
+int main(void) {
+    const uint64_t rvm20=0xE3D503E829EB7702ull, rvm11=0x2406D3EEEE369C38ull;
     dev.viewport[2]=3840;dev.viewport[3]=2160;dev.viewport[5]=0x3f800000;
-    MTLViewport in=original(),out=broken?in:corrected(in,0xE3D503E829EB7702ull);
-    double left=out.originX+(1-.40625)*out.width/2;
-    double hud_left=1920-585; // 260 FE units at 2160/480, centered on 1920.
-    double error=fabs(left-hud_left);
-    printf("mirror quad edge error=%.6g px\n",error);
-    if(error>1e-6)return 1;
-    for(unsigned model=0;model<2;model++) {
-        uint64_t shader=model?0x2406D3EEEE369C38ull:0xE3D503E829EB7702ull;
-        for(unsigned h=480;h<=2160;h+=240)for(unsigned w=640;w<=3840;w+=320) {
-            in=(MTLViewport){17,23,w,h,.125,.875};out=corrected(in,shader);
-            MTLViewport baseline=main_notch(in,shader);
-            if(memcmp(&out,&baseline,sizeof out))return 6;
-            double k=(4./3.)*h/w;if(k>1)k=1;
-            // Independently project three native quad vertices with FE kx.
-            for(int vertex=-1;vertex<=1;vertex++) {
-                double x=vertex*.40625;
-                double expected=17+w/2.+x*k*w/2.;
-                double actual=out.originX+(x+1)*out.width/2.;
-                if(fabs(actual-expected)>1e-6)return 2;
-            }
-            if(out.originY!=in.originY || out.height!=in.height ||
-               out.znear!=in.znear || out.zfar!=in.zfar)return 3;
-            // Original PIP shaders and ordinary world shaders are untouched.
-            uint64_t other[]={0x7D2C672B8DA5A556ull,0x21DCBE59667AAA88ull,0};
-            for(unsigned i=0;i<3;i++) {
-                out=corrected(in,other[i]);
-                if(memcmp(&in,&out,sizeof in))return 4;
-            }
+    MTLViewport in=original();
+    double left=in.originX+(1-.40625)*in.width/2;
+    if(fabs(1920-585-left)!=195)return 1;
+    for(unsigned h=480;h<=2160;h+=240)for(unsigned w=640;w<=3840;w+=320) {
+        in=(MTLViewport){17,23,w,h,.125,.875};
+        MTLViewport out=corrected(in,rvm20), shader11=corrected(in,rvm11);
+        if(memcmp(&out,&shader11,sizeof out))return 2;
+        if(3*w<=4*h && memcmp(&in,&out,sizeof in))return 3;
+        if(out.znear!=in.znear || out.zfar!=in.zfar)return 4;
+        // Original PIP shaders and ordinary world shaders.
+        uint64_t other[]={0x7D2C672B8DA5A556ull,0x21DCBE59667AAA88ull,0};
+        for(unsigned i=0;i<3;i++) {
+            out=corrected(in,other[i]);
+            if(memcmp(&in,&out,sizeof in))return 5;
         }
     }
-    ky=1944.0f/2234;
-    in=(MTLViewport){0,0,3456,2234,0,1};
-    if(argc==1 || argv[1][0]=='m') {
-        out=argc==1?corrected(in,0xE3D503E829EB7702ull):main_notch(in,0xE3D503E829EB7702ull);
-        MTLViewport shader11=argc==1?corrected(in,0x2406D3EEEE369C38ull):main_notch(in,0x2406D3EEEE369C38ull);
-        if(memcmp(&out,&shader11,sizeof out))return 7;
-        printf("f21000 viewport %.17g %.17g %.17g %.17g\n",out.originX,out.originY,out.width,out.height);
-        return 0;
+    for(unsigned mode=0;mode<2;mode++) {
+        ky=mode?1944.0f/2234:1;
+        in=(MTLViewport){0,0,mode?3456:3840,mode?2234:2160,0,1};
+        MTLViewport out=corrected(in,rvm20), shader11=corrected(in,rvm11);
+        if(memcmp(&out,&shader11,sizeof out))return 6;
+        printf("%.17g %.17g %.17g %.17g\n",out.originX,out.originY,out.width,out.height);
     }
-    out=old_notch(in,0xE3D503E829EB7702ull);
-    double error_x=fabs((out.originX+(1-.40625)*out.width/2)-(1728-.40625*2592/2));
-    double error_y=fabs((out.originY+(1-.9208333)*out.height/2)-(1117-.9208333*1944/2));
-    printf("notch mirror/frame error x=%.6f y=%.6f px\n",error_x,error_y);
-    if(error_x>.001||error_y>.001)return 5;
     return 0;
 }
 '''
@@ -216,21 +185,22 @@ int main(int argc,char **argv) {
         binary = Path(td) / 'fixture'
         path.write_text(source)
         subprocess.run(['clang', '-O1', '-Wall', '-Wextra', str(path), '-o', str(binary)], check=True)
-        for name, args, expected in [('original', ['broken'], 1), ('notch-old', ['notch'], 5),
-                                     ('main', ['main'], 0), ('fixed', [], 0)]:
-            r = subprocess.run([str(binary), *args], capture_output=True, text=True)
-            assert r.returncode == expected, r.stderr
-            if name in ('main', 'fixed'):
-                viewport = tuple(map(float, r.stdout.splitlines()[-1].split()[2:]))
-                spill = f21000_spill(mask, frame, viewport)
-                print(f'{name} f21000 spill={spill:,} px')
-                if name == 'main':
-                    assert spill == 1446, 'main must reproduce the native f21000 spill'
-                else:
-                    assert spill <= 1, 'mirror extends beyond the frame'
-            else:
-                print(name + ': ' + r.stdout.strip() + ' exit=' + str(r.returncode))
-        print('Off/16:9 viewport controls: byte-identical')
+        result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
+    viewports = [tuple(map(float, line.split())) for line in result.stdout.splitlines()]
+    # Captured Metal viewports before the wide mirror fit.
+    previous = ((480, 0, 2880, 2160), (454.469712, 149.050006, 2552.12308, 1943.99999))
+    for size, baseline in zip(CAPTURES, previous):
+        spill, gaps, outside, aspect = captured_frame_counts(mask, frame, size, baseline)
+        print(f'{size} previous: spill={spill} gap={gaps} canvas={outside} aspect={aspect:.2%}')
+        assert (spill == 1974 if size == (3840, 2160) else spill == 0) and aspect > .01
+    assert len(viewports) == len(CAPTURES)
+    failures = []
+    for size, viewport in zip(CAPTURES, viewports):
+        spill, gaps, outside, aspect = captured_frame_counts(mask, frame, size, viewport)
+        print(f'{size} current: spill={spill} gap={gaps} canvas={outside} aspect={aspect:.2%}')
+        if spill or gaps or outside or aspect > .01:
+            failures.append(size)
+    assert not failures, f'mirror framing failed at {failures}'
 
 
 if __name__ == '__main__':

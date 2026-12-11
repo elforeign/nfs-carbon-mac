@@ -1738,6 +1738,10 @@
       "generated_data": null,
       "required_providers": []
     },
+    "mw_pad_buttons.h": {
+      "class": "mw", "kind": "include", "targets": [],
+      "constructors": "forbidden", "generated_data": null, "required_providers": []
+    },
     "offline_stubs.c": {
       "class": "mw",
       "kind": "unit",
@@ -2362,6 +2366,14 @@
       "required_providers": []
     },
     "rt_quality.h": {
+      "class": "mixed",
+      "kind": "include",
+      "targets": ["mw-private", "mw-public", "private"],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "rt_osgate.h": {
       "class": "mixed",
       "kind": "include",
       "targets": ["mw-private", "mw-public", "private"],
@@ -3089,6 +3101,17 @@
       "class": "shared",
       "kind": "include",
       "targets": [],
+      "constructors": "forbidden",
+      "generated_data": null,
+      "required_providers": []
+    },
+    "simrate_steer.c": {
+      "class": "mw",
+      "kind": "unit",
+      "targets": [
+        "mw-private",
+        "mw-public"
+      ],
       "constructors": "forbidden",
       "generated_data": null,
       "required_providers": []

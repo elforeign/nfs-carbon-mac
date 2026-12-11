@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+
+- **Rear-view mirror:** no longer spills outside its frame at 4K.
+
 ## 1.7.0
 
 - **Graphics menu:** F10 now lists every graphics addition in its own row, with what it does and its measured frame-rate cost; rows that need another setting say which one. The retail presets turn the additions off.
