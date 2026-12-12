@@ -55,7 +55,7 @@
     },
     "carbon_addons_host_text.c": {
       "source": "carbon_addons_host_text.c",
-      "sha256": "b1315e82c53cea418518dc67ec836eb0406b2dc64245b76ab07a69fbb419be9c",
+      "sha256": "4078a21a72bb87d39eaf845cbd722c72f6a88b0bf6cfa4256c0efb7a28949e04",
       "functions": {
         "carbon_addons_host_text_snapshot": {
           "read": [
@@ -66,6 +66,12 @@
           "read": [
             10880184
           ]
+        },
+        "accept_alias": {
+          "read": [
+            5866480
+          ],
+          "write": []
         }
       }
     }

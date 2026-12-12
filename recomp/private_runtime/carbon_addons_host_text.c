@@ -1,9 +1,11 @@
 /* Native text-field adapter. Only the guest thread reads fields or invokes methods. */
 #include "host.h"
 #include "onscreen_keyboard.h"
+#include "carbon_pad_layout.h"
 #include <string.h>
 
 enum { TEXT_HOST = 0x00A604B8u };
+enum { TEXT_ALIAS = 5 };   /* 005CD23C opens the alias dialog with type 5. */
 static uint64_t text_epoch;
 static uint64_t allowed_epoch = UINT64_MAX;
 static uint32_t allowed_field, allowed_type;
@@ -25,6 +27,29 @@ static uint32_t text_call(Cpu *c, uint32_t function, uint32_t self, unsigned n, 
     copy.ecx = self;
     return call_guest(&copy, function, (int)n, args);
 }
+
+static void accept_alias(Cpu *c) {
+    unsigned owner = (unsigned)osk_capture()->owner;
+    uint32_t dialog = M32(0x00A97B14u);
+    uint32_t manager = M32(0x00A97A78u);
+    if (owner >= 2 || !dialog || !manager) return;
+    uint32_t engine = M32(manager);
+    if (!engine || engine == 0xFFFFFF28u) return;
+    uint32_t name = M32(dialog + 0x0C);
+    uint32_t package = text_call(c, 0x005983F0u, manager, 1, &name);
+    uint32_t controller = 1u << owner;
+    if (!package || !(M32(package + 0x20) & controller)) return;
+    uint32_t focus = M32(package + 0x8C);
+    if (!focus) return;
+    /* FE Accept at 005FDB04/005FDCC5 sends the focused-button event and
+     * its package notification. The alias dialog consumes both through
+     * its normal FE commands, including text acceptance and the next prompt. */
+    uint32_t button[] = {0x0C407210u, 0, package, focus, controller};
+    uint32_t notify[] = {0x0C407210u, focus, package, 0xFFFFFFFBu, controller};
+    text_call(c, 0x005F2960u, engine, 5, button);
+    text_call(c, 0x005F2960u, engine, 5, notify);
+}
+
 int carbon_addons_host_text_snapshot(Cpu *c, OskCapture *out) {
     uint32_t field = M32(TEXT_HOST + 0x27C);
     if (!field) return 0;
@@ -32,6 +57,7 @@ int carbon_addons_host_text_snapshot(Cpu *c, OskCapture *out) {
     out->active = 1; out->target = field; out->generation = text_epoch;
     out->owner = osk_last_pad(); out->player = 0;
     out->type = M32(field + 4);
+    out->primary_accept = out->type == TEXT_ALIAS && carbon_pad_layout_get() != CARBON_LAYOUT_PC;
     unsigned limit = M32(field + 0x10);
     out->limit = limit < 155 ? limit : 155;
     if (allowed_field != field || allowed_epoch != text_epoch || allowed_type != out->type) {
@@ -57,6 +83,10 @@ int carbon_addons_host_text_snapshot(Cpu *c, OskCapture *out) {
 }
 void carbon_addons_host_text_event(Cpu *c, uint32_t target, int action, unsigned ch) {
     if (!target || M32(TEXT_HOST + 0x27C) != target) return;
+    if (action == OSK_ACCEPT && M32(target + 4) == TEXT_ALIAS) {
+        accept_alias(c);
+        return;
+    }
     if (action == OSK_ACCEPT || action == OSK_CANCEL) {
         text_call(c, action == OSK_ACCEPT ? 0x005A00B0u : 0x005A0030u, TEXT_HOST, 0, NULL);
         return;

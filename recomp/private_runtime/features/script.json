@@ -31,7 +31,7 @@
   "bindings": {
     "carbon_fe_control.h": {
       "source": "carbon_fe_control.h",
-      "sha256": "6a784f562bb79105424ac41a1aa8acd2e5c6d517d882165d5185794e28c73fa7",
+      "sha256": "ff738c94ba41ff17748ebdb207e4b2dd1c6e108db5862e77ad2459dfd582fba2",
       "functions": {}
     },
     "carbon_soak.h": {

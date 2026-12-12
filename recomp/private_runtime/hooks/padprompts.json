@@ -2,6 +2,39 @@
   "version": 1,
   "hooks": [
     {
+      "address": "005CF4B0",
+      "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
+      "witness": {
+        "start": "005CF4B0",
+        "length": 16,
+        "sha256": "163e3d9fa8f8a3192e1b6b34e86886e21cf6206a3b746fdd8d5be179ed854b00"
+      },
+      "provider": "carbon_padprompts_autosave_prompt",
+      "job": "F22"
+    },
+    {
+      "address": "005F48F0",
+      "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
+      "witness": {
+        "start": "005F48F0",
+        "length": 16,
+        "sha256": "002c55b1ccea3a473cabc43b421ae6cb1107ba50417db35a42509328db0f8198"
+      },
+      "provider": "carbon_padprompts_navigation_target",
+      "job": "F22"
+    },
+    {
+      "address": "005F6F90",
+      "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
+      "witness": {
+        "start": "005F6F90",
+        "length": 16,
+        "sha256": "76fe98b869447d14f9503fe556cf28dc702972636a4b27b89408ed4549658684"
+      },
+      "provider": "carbon_padprompts_mouse_pass",
+      "job": "C10.padfocus"
+    },
+    {
       "address": "005B0920",
       "image_sha256": "baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3",
       "witness": {

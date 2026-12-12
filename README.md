@@ -80,6 +80,14 @@ What changed in each version: [changelog](CHANGELOG.md).
 **[NFS Most Wanted Native](https://github.com/elforeign/nfs-most-wanted-mac)** is the same kind of port for Need for
 Speed: Most Wanted (2005), in its own repository.
 
+### Combined world: Rockport and Palmont
+
+Setup's welcome page has a **World** choice: **Original** (the game alone) or **Combined**. Combined joins Most Wanted's
+Rockport and Carbon's Palmont into one drivable map. It needs **both** your own Carbon and Most Wanted PC folders, and
+Setup builds it on your Mac from them; nothing extra is downloaded. Setup shows the disk space it needs (app and profile)
+and a time estimate. It installs a separate app with a fresh profile; your standalone apps are not touched, and Most Wanted
+career saves do not transfer.
+
 ## Credits and licenses
 
 Unofficial; not affiliated with or endorsed by Electronic Arts, Criterion Games or Black Box. *Need for Speed* and

@@ -30,6 +30,11 @@ static int initialized;
 #include "carbon_padprompts_xbox.h"
 static _Atomic int active_pad=-1;
 static _Atomic int physical_input, pad_connected;
+static _Atomic uint32_t pointer_motion;
+static _Atomic uint32_t motion_at_key_or_pad;
+static uint32_t dialog_mouse_motion;
+static uint32_t pending_autosave, autosave_dialog;
+static int opening_autosave;
 static int prompt_mode=-1;
 static int mode(void) {
     if (prompt_mode<0) {
@@ -54,10 +59,17 @@ static void prompts_activity(int pad, int physical) {
     if(diag_on && previous!=(pad==1))diag_event("carbon prompts input=%s",pad==1?"controller":"keyboard");
 }
 void prompts_input(int pad) {
+    if (pad >= 0) {
+        uint32_t motion = atomic_load_explicit(&pointer_motion, memory_order_relaxed);
+        atomic_store_explicit(&motion_at_key_or_pad, motion, memory_order_relaxed);
+    }
     prompts_activity(pad,1);
 }
 void prompts_mouse_moved(float points) {
-    if (points>0) prompts_pointer_visible();
+    if (points>0) {
+        atomic_fetch_add_explicit(&pointer_motion, 1, memory_order_relaxed);
+        prompts_pointer_visible();
+    }
     for (float n=points;n>=1;n-=1) prompts_input(-1);
 }
 void prompts_pad_seen(int connected) {
@@ -70,6 +82,72 @@ int prompts_physical_input(void) { return atomic_load_explicit(&physical_input,m
 /* UI callers retain the existing prompt-state semantics. */
 int prompts_last_input(void) { return atomic_load(&active_pad); }
 int prompts_pad_connected(void) { return atomic_load_explicit(&pad_connected,memory_order_relaxed); }
+
+void carbon_padprompts_autosave_prompt(Cpu *c, void (*original)(Cpu *)) {
+    if (M32(c->esp) != 0x005D0EC1u) {
+        original(c);
+        return;
+    }
+    /* State 20 calls the native No/Yes builder. An existing screen can
+     * consume the pending dialog before the builder returns. */
+    opening_autosave = 1;
+    original(c);
+    opening_autosave = 0;
+    pending_autosave = M32(0x00A97B18u);
+}
+
+void carbon_padprompts_dialog_opened(uint32_t dialog, uint32_t pending) {
+    dialog_mouse_motion = atomic_load_explicit(&pointer_motion, memory_order_relaxed);
+    autosave_dialog = opening_autosave || (pending && pending == pending_autosave) ? dialog : 0;
+    pending_autosave = 0;
+}
+
+void carbon_padprompts_navigation_target(Cpu *c, void (*original)(Cpu *)) {
+    uint32_t objects = c->ecx;
+    uint32_t focus = arg(c, 0), direction = arg(c, 1);
+    original(c);
+    if (c->eax || direction != 0 || !focus || !autosave_dialog ||
+        autosave_dialog != M32(0x00A97B14u)) return;
+
+    /* 005F48F0 receives FEPackage +90. Up (direction zero) has no
+     * native target above the first row. Wrap No to the existing Yes. */
+    uint32_t package = objects - 0x90u;
+    uint32_t name = M32(package + 0x0Cu);
+    if (!name || strcasecmp(gptr(name), "FeDialog.fng")) return;
+    uint32_t choices = M32(autosave_dialog + 0x2Cu);
+    if (!choices || M32(focus + 0x10u) != M32(choices)) return;
+    uint32_t yes = M32(choices + 4u), list = M32(objects), count = M32(objects + 4u);
+    for (uint32_t i = 0; list && i < count; ++i) {
+        uint32_t button = M32(list + i * 4u);
+        if (button && M32(button + 0x10u) == yes && !(M32(button + 0x1Cu) & 0x04000000u)) {
+            c->eax = button;
+            return;
+        }
+    }
+}
+
+/* Dialog hover resumes after real motion, until the next key or pad input.
+ * The native pass sends separate enter and hover messages on successive polls.
+ * 005EB7E0 also records previous/current buttons at engine +14/+16, so clicks
+ * can activate a button even when the pointer is already over it. */
+void carbon_padprompts_mouse_pass(Cpu *c, void (*original)(Cpu *)) {
+    uint32_t package = arg(c, 0);
+    uint32_t name = package ? M32(package + 0x0C) : 0;
+    if (name && !strcasecmp(gptr(name), "FeDialog.fng")) {
+        uint32_t motion = atomic_load_explicit(&pointer_motion, memory_order_relaxed);
+        unsigned click = (M16(c->ecx + 0x14) ^ M16(c->ecx + 0x16)) & 3u;
+        if (click || (motion != dialog_mouse_motion &&
+                      motion != atomic_load_explicit(&motion_at_key_or_pad, memory_order_relaxed))) {
+            original(c);
+            return;
+        }
+    } else if (prompts_last_input() != 1) {
+        original(c);
+        return;
+    }
+    c->esp += 8;  /* thiscall ret 4: return address and FEPackage *. */
+}
+
 int carbon_addons_host_osk_pad(int, uint32_t, int, int, int, int, float, float, int, int);
 int osk_pad(int port,uint32_t buttons,int up,int down,int left,int right,
             float lx,float ly,int connected,int xbox) {

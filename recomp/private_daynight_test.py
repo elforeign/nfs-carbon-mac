@@ -286,6 +286,9 @@ uint32_t call_guest(Cpu *c,uint32_t fn,int n,const uint32_t *args) {
     c->eax=0x777; c->esp+=80; return 0;
 }
 #include "native.inc"
+#if __has_include("carbon_c3fog.h")
+const CarbonC3FogInputs *world_choice_c3_fog(void) { return NULL; }
+#endif
 #define CHECK(x) do { ++checks; if (!(x)) { fprintf(stderr,"NATIVE CHECK %u failed: %s\n",checks,#x); return 1; } } while(0)
 static void native_pass(Cpu *c) {
     ++original_calls; c->esp+=4; c->eax=0x42;
@@ -575,6 +578,9 @@ uint32_t call_guest(Cpu *c,uint32_t f,int n,const uint32_t *a) {
     return 0;
 }
 #include "native.inc"
+#if __has_include("carbon_c3fog.h")
+const CarbonC3FogInputs *world_choice_c3_fog(void) { return NULL; }
+#endif
 static float rf(uint32_t a) { return carbon_dn_float(a); }
 #define SUN_SCALE 0x9018C4u
 #define GAMEFLOW_STATE 0x925E90u

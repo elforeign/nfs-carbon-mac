@@ -75,7 +75,7 @@
   "bindings": {
     "carbon_padprompts.m": {
       "source": "carbon_padprompts.m",
-      "sha256": "f8a5f79a134064badc8cce66704db87288e3707c8b7d292a187348a22d2061db",
+      "sha256": "e0f4a6e84cf32ab7744891bab8fd4cdc30f70742d58e90ff289912a1424a1407",
       "functions": {
         "carbon_padprompts_loading": {
           "read": [],

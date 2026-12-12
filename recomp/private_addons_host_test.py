@@ -78,6 +78,7 @@ HARNESS = r'''
 #include "carbon_addons_host_replay.c"
 #include "carbon_addons_host_text.c"
 #include "carbon_pad_state.h"
+int carbon_pad_layout_get(void) { return CARBON_LAYOUT_XBOX; }
 static int is_open;
 #include "game_menu_replay.h"
 uint8_t *G;

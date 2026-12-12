@@ -153,31 +153,46 @@ static float carbon_compat_day(void) {
     return fminf(1,fmaxf(0,1-carbon_dn_clock.sample.night));
 }
 
-/* The Palmont copies borrow adjacent native pavement. The Rockport end
- * copy only mirrors the headlight receiver. Both remain source materials. */
-static int carbon_dn_link_pavement(Cpu *c, uint32_t mesh, uint32_t device, uint32_t vt,
-                                    float params[10][4], float beam[2][4]) {
+typedef enum {
+    CARBON_PAVEMENT_NONE,
+    CARBON_PAVEMENT_PALMONT,
+    CARBON_PAVEMENT_ROCKPORT_DECK,
+    CARBON_PAVEMENT_ROCKPORT_APPROACH
+} CarbonLinkPavement;
+
+/* The Palmont copies borrow native pavement. At Rockport, both sides
+ * share the wet reflection taper and the deck mirrors the headlight. */
+static CarbonLinkPavement carbon_dn_link_pavement(Cpu *c, uint32_t mesh, uint32_t device, uint32_t vt,
+                                                 float params[10][4], float beam[3][4]) {
     const char *setting = getenv("NFS_DAYNIGHT");
-    if (setting && (!strcmp(setting,"0") || !strcasecmp(setting,"off"))) return 0;
+    if (setting && (!strcmp(setting,"0") || !strcasecmp(setting,"off"))) return CARBON_PAVEMENT_NONE;
     const char *overlay = getenv("NFS_CARBON_TRACK_OVERLAY");
     if (!carbon_dn_on() || !carbon_dn_clock.ready || !carbon_dn_clock.blended ||
-        M32(0x00A99BBCu) != 6 || M32(0x00B77E84u) != 12349 || !overlay || !*overlay) return 0;
+        M32(0x00A99BBCu) != 6 || M32(0x00B77E84u) != 12349 || !overlay || !*overlay) return CARBON_PAVEMENT_NONE;
     Cpu work = *c; work.esp -= 128;
     uint32_t get[] = {device,244,work.esp,3};
     call_guest(&work,M32(vt+95*4),4,get);
-    if ((int32_t)work.eax < 0) return 0;
+    if ((int32_t)work.eax < 0) return CARBON_PAVEMENT_NONE;
     float columns[3][4], center[3] = {0}, world[3];
     memcpy(columns,G+work.esp,sizeof columns);
-    /* The serialized final coast copy has this world translation. This
-     * excludes the converted Rockport pavement beside the oblique cut. */
     const float night=carbon_dn_clock.sample.night;
-    if (night>0 && columns[0][3]==2489.125f && columns[1][3]==-1913.25f &&
-        columns[2][3]==25.75f) {
-        const float rockport[2][4]={{1.28832821f,-.62461606f,0,-4382.54342f},
-                                    {.940688134f,.339272508f,-.2f,1.6f}};
+    const float rockport_x=2470.972f, rockport_y=-1919.7721f;
+    int deck=columns[0][3]==2489.125f && columns[1][3]==-1913.25f && columns[2][3]==25.75f;
+    /* The clipped approach strips share Rockport's translation. Cull their
+     * other draws with the bounds before applying the pixel-space taper. */
+    int approach=columns[0][3]==-1728 && columns[1][3]==-5056 && columns[2][3]==0 &&
+        carbon_dn_float(mesh)+columns[0][3]<=rockport_x+24 &&
+        carbon_dn_float(mesh+12)+columns[0][3]>=rockport_x-24 &&
+        carbon_dn_float(mesh+4)+columns[1][3]<=rockport_y+24 &&
+        carbon_dn_float(mesh+16)+columns[1][3]>=rockport_y-24;
+    if (night>0 && (deck || approach)) {
+        const float rockport[3][4]={{1.28832821f,-.62461606f,0,-4382.54342f},
+                                    {.940688134f,.339272508f,-.2f,1.6f},
+                                    {-.339272508f,.940688134f,17,
+                                     .339272508f*rockport_x-.940688134f*rockport_y}};
         memcpy(beam,rockport,sizeof rockport);
         params[3][3]=night;
-        return 0;
+        return deck ? CARBON_PAVEMENT_ROCKPORT_DECK : CARBON_PAVEMENT_ROCKPORT_APPROACH;
     }
     for (unsigned k=0;k<3;++k)
         center[k] = .5f*(carbon_dn_float(mesh+4*k)+carbon_dn_float(mesh+12+4*k));
@@ -188,7 +203,7 @@ static int carbon_dn_link_pavement(Cpu *c, uint32_t mesh, uint32_t device, uint3
     float x=world[0]-3167.139648f, y=world[1]+1668.689331f;
     float station=-.940688134f*x-.339272508f*y;
     float lateral=-.339272508f*x+.940688134f*y;
-    if (!isfinite(station) || !isfinite(lateral) || station<0 || station>72 || fabsf(lateral)>24) return 0;
+    if (!isfinite(station) || !isfinite(lateral) || station<0 || station>72 || fabsf(lateral)>24) return CARBON_PAVEMENT_NONE;
     /* GetTextureInfo(hash, no fallback, loaded only), then the native platform
      * device texture. Resolve each draw: streamed texture ownership can change. */
     const uint32_t hashes[] = {0x44709798u,0x447097A2u};
@@ -199,7 +214,7 @@ static int carbon_dn_link_pavement(Cpu *c, uint32_t mesh, uint32_t device, uint3
         uint32_t info=call_guest(&work,0x0055CFD0u,3,args);
         uint32_t platform=info?M32(info):0;
         textures[k]=platform?M32(platform+0x10):0;
-        if (!textures[k]) return 0;
+        if (!textures[k]) return CARBON_PAVEMENT_NONE;
     }
     /* Native road UV planes decoded at the cut. Render XYZ is (physics Z,
      * -physics X, physics Y). Bake is 2*RGB^1.3, interpolated across the road;
@@ -245,7 +260,7 @@ static int carbon_dn_link_pavement(Cpu *c, uint32_t mesh, uint32_t device, uint3
             call_guest(&work,M32(vt+69*4),4,args);
         }
     }
-    return 1;
+    return CARBON_PAVEMENT_PALMONT;
 }
 
 /* Native effect 1: source texture handles are already resolved in draw+0C
@@ -259,9 +274,13 @@ static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) {
     uint32_t device=M32(0x00AB0ABCu), vt=device?M32(device):0;
     if (vt) {
         float params[10][4]={{0,0,0,4},{0},{0},{0},{2,-1,11,0},{0},{0},{0},{0},{0}};
-        float beam[2][4]={{0}};
-        int pavement=M32(mesh+0x30)==0x00010001u && carbon_dn_link_pavement(c,mesh,device,vt,params,beam);
-        int mirror=params[3][3]>0;
+        float beam[3][4]={{0}};
+        CarbonLinkPavement link=M32(mesh+0x30)==0x00010001u ?
+            carbon_dn_link_pavement(c,mesh,device,vt,params,beam) : CARBON_PAVEMENT_NONE;
+        int pavement=link==CARBON_PAVEMENT_PALMONT;
+        int deck=link==CARBON_PAVEMENT_ROCKPORT_DECK;
+        int rockport=deck || link==CARBON_PAVEMENT_ROCKPORT_APPROACH;
+        int mirror=deck || (pavement && params[3][3]>0);
         /* SetWorld retained c244..246 even when the effect omitted cmWorldMat.
          * Classification belongs to this material, independent of placement,
          * clock and day weight. Reset on native reflective draws too. */
@@ -270,14 +289,14 @@ static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) {
         memcpy(G+road_upload.esp,road,sizeof road);
         uint32_t road_args[]={device,247,road_upload.esp,1};
         call_guest(&road_upload,M32(vt+94*4),4,road_args);
-        /* c31.y blends source transport, z selects the beam-only path
-         * and w selects the Palmont pavement. */
-        float selector[4]={0,day,mirror&&!pavement?1.f:0.f,pavement?1.f:0.f};
+        /* c31 selects the Rockport wet taper, source transport, Rockport
+         * beam mirror and Palmont pavement, respectively. */
+        float selector[4]={rockport?1.f:0.f,day,deck?1.f:0.f,pavement?1.f:0.f};
         Cpu upload=*c; upload.esp-=192;
         memcpy(G+upload.esp,selector,16);
         uint32_t select[]={device,31,upload.esp,1};
         call_guest(&upload,M32(vt+109*4),4,select);
-        if (day>0 || pavement || mirror) {
+        if (day>0 || pavement || rockport) {
             uint32_t tod=M32(0x00B77F34u);
             const DaynightRecord *record = &carbon_dn_clock.record;
             for (int k=0; k<3; ++k) {
@@ -290,9 +309,18 @@ static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) {
             uint32_t active=M32(0x00AB08F4u);
             uint32_t view=active?M32(0x00B4AF7Cu+M32(active+4)*0x80u):0;
             params[2][3]=view?fminf(1,fmaxf(0,carbon_dn_float(view+0x28c))):0;
-            if (mirror) {
+            if (rockport) {
+                /* The deck's baked diffuse needs a 1.22 gain at the cut.
+                 * Limit projected reflection peaks on both sides as the
+                 * sampled reflection changes with the camera. */
+                float rain=params[2][3];
+                params[3][0]=deck?.22f:0;
+                params[3][1]=4*rain*(1-rain);
+                params[3][2]=.035f;
+            }
+            if (mirror || rockport) {
                 memcpy(G+upload.esp,beam,sizeof beam);
-                uint32_t beam_args[]={device,18,upload.esp,2};
+                uint32_t beam_args[]={device,18,upload.esp,rockport?3u:2u};
                 call_guest(&upload,M32(vt+109*4),4,beam_args);
             }
             unsigned count=pavement?10:5;

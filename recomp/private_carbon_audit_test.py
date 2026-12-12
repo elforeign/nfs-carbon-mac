@@ -70,6 +70,7 @@ static int world_choice_init(void) { return 0; } /* Standalone Carbon. */
 static void private_settings_init(void) {}
 static void lighting_mode_register(void) {}
 static void lighting_mode_load(void) {}
+void settings_register_simulation(void) {}
 void settings_init(void) { setenv("NFS_CARBON_MINIMAP", "atlas", 1); }
 static void private_world_init(void) {}
 '''
@@ -192,6 +193,9 @@ uint32_t call_guest(Cpu *c, uint32_t fn, int n, const uint32_t *args) {
     return 0;
 }
 #include "daylight.inc"
+#if __has_include("carbon_c3fog.h")
+const CarbonC3FogInputs *world_choice_c3_fog(void) { return NULL; }
+#endif
 static void retail(Cpu *c) { (void)c; }
 static double race_hour(Cpu *c, const char *mode) {
     carbon_dn_policy = (DaynightClock){0};

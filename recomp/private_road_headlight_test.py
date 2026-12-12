@@ -18,6 +18,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
 import subprocess
 import struct
 import sys
@@ -354,7 +355,8 @@ def main(effects=HERE/'out/carbon/effects', carbon=None):
     (out/'shader.mm').write_text(SHADER)
     draw_source = (private/'carbon_daynight.h').read_text()
     native = NATIVE.replace('/* DRAW_FIXTURE */',
-        'static int carbon_dn_link_pavement(Cpu*c,uint32_t mesh,uint32_t device,uint32_t vt,float params[10][4],float beam[2][4])'+body(draw_source,'carbon_dn_link_pavement')+
+        re.search(r'typedef enum \{[^}]+\} CarbonLinkPavement;',draw_source).group()+
+        'static CarbonLinkPavement carbon_dn_link_pavement(Cpu*c,uint32_t mesh,uint32_t device,uint32_t vt,float params[10][4],float beam[3][4])'+body(draw_source,'carbon_dn_link_pavement')+
         'static int carbon_reflect_draw(Cpu *c,void (*original)(Cpu *))'+body(draw_source,'carbon_reflect_draw'))
     (out/'native.c').write_text(native)
     (out/'submit.inc').write_bytes((private/'game_compat_shader_submit.h').read_bytes())

@@ -24,9 +24,11 @@ static const char *carbon_script_package_in_control(void) {
 static char carbon_script_dialog_text[4096] = "UNPROVEN";
 static unsigned carbon_script_dialog_epoch;
 
+void carbon_padprompts_dialog_opened(uint32_t dialog, uint32_t pending);
 void carbon_script_dialog_init(Cpu *c, void (*original)(Cpu *)) {
+    uint32_t pending = M32(0x00A97B18u);
+    carbon_padprompts_dialog_opened(c->ecx, pending);
     if (diag_on) {
-        uint32_t pending = M32(0x00A97B18u);
         uint32_t label = pending >= 0x1000 && pending < 0xFFFFFF00u ? M32(pending + 0x10) : 0;
         unsigned length = 0;
         if (label >= 0x1000 && label < 0xFFFFF000u)
