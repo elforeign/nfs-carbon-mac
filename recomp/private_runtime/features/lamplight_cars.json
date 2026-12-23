@@ -23,7 +23,7 @@
   "bindings": {
     "carbon_lamplight_cars.c": {
       "source": "carbon_lamplight_cars.h",
-      "sha256": "66b425f7789afb545de1ad869e113c42873835cd2b8cb4dad277a385d27a5da3",
+      "sha256": "1819ff5c0d9eec66be070ce468d5848eedfb9c398db4f57ffd337a2eb278de61",
       "functions": {}
     }
   },

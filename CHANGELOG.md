@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.1
+
+- **Car paint by day:** fixed bright red flashes on the car under street lamps that are switched off.
+
 ## 1.8.0
 
 - **First launch after an update:** a progress line appears within about 2 seconds while graphics are prepared, and the game is ready sooner.
