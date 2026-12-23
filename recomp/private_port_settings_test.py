@@ -9,11 +9,14 @@ failure; limiter/triggers each 2 (exit 1 vs good 0). These controls bypass the
 registration assertions so only frozen consumer state can fail them.
 Controllers: six save/load operations pass; duplicated saved encoding causes
 two failures on reload (exit 1 versus good 0).
+Water: original default and F10 wiring fail five checks, current wiring passes
+all five, including retail and Port preset selection.
 Every value, Reset and all six
 directed preset transitions are checked across fresh processes. MW's existing
 settings_look_test.c branch remains its independent preset regression.
 Dependencies: runtime/portmenu.m runtime/settings.c runtime/settings_look_test.c runtime/settings.h
 runtime/setting_bool.h runtime/game_select.h recomp/private_runtime/game_settings.h
+recomp/private_runtime/carbon_water.h
 recomp/private_runtime/features/port_settings.json
 recomp/private_runtime/features/picture_01.json
 J2: all four graphics rows export live; 54 setter transitions across nine rows
@@ -55,6 +58,8 @@ SETTINGS_ROWS = {
     'graphics.carbon_ao': {'apply': 'carbon_ao_set'},
     'graphics.carbon_envcube': {'apply': 'carbon_envcube_apply'},
     'graphics.carbon_reflect_hdr': {'apply': 'carbon_port_reflection_apply'},
+    'graphics.carbon_water': {},
+    'graphics.carbon_daylight': {},
     'graphics.carbon_lamplight': {},
     'graphics.h_rt': {},
     'graphics.rt_info': {'value_text': 'carbon_rt_info'},
@@ -189,6 +194,7 @@ def selectors():
     limiter = function('recomp/private_runtime/carbon_audio_limiter.h', 'static int private_carbon_limiter_enabled(')
     pos = function('recomp/private_runtime/carbon_posaudio.h', 'static int carbon_posaudio_enabled(')
     number = function('recomp/private_runtime/carbon_daynight.h', 'static double carbon_dn_number(')
+    water = function('recomp/private_runtime/carbon_water.h', 'static inline int carbon_water_enabled(')
     cube = function('recomp/private_runtime/carbon_envcube.h', 'void carbon_envcube_allocate(')
     refl = cube[cube.index('    value=getenv("NFS_CARBON_REFLECT_HDR");'):cube.index('    value=getenv("NFS_CARBON_COAT")')]
     cube = cube[cube.index('{') + 1:cube.index('    /* Off')]
@@ -225,7 +231,7 @@ typedef int DaynightMode;
 static uint32_t *carbon_coat_variant(const uint32_t *p,uint32_t n,uint32_t *out) {
     (void)p; (void)n; (void)out; static uint32_t token; return &token;
 }
-''' + '\n'.join([coat, ao, limiter, pos, number, trigger]) + '''
+''' + '\n'.join([coat, ao, limiter, pos, number, water, trigger]) + '''
 static int port_cube_selector(void) {''' + cube + '''return carbon_envcube_on; }
 static int port_reflect_selector(void) {const char *value;''' + refl + '''return carbon_envcube_float; }
 static int port_daynight_selector(void) {''' + day + '''return carbon_dn_enabled; }
@@ -290,6 +296,10 @@ def main():
 
         build()
         run('fresh', 'defaults')
+        print(run('water-default', 'water_default').stdout.strip())
+        for value in (0, 1, 0):
+            run('water', 'water_save', value)
+            run('water', 'water_load', value)
         for value in (1, 0, 1):
             run('controllers', 'controllers_save', value)
             run('controllers', 'controllers_load', value)

@@ -310,6 +310,7 @@ NATIVE = r'''
 #include <assert.h>
 #include <math.h>
 uint8_t *G;int diag_on;
+int postfx_look_variant(const char *name) { (void)name; return 0; }
 uint64_t host_ticks(void) { return 0; }
 uint64_t diag_current_frame(void) { return 0; }
 void diag_event(const char *format,...) {(void)format;}
@@ -403,6 +404,7 @@ def fixtures(out, tokens):
     (out/'submit.inc').write_bytes((HERE/'private_runtime/game_compat_shader_submit.h').read_bytes())
     (out/'native.c').write_text(NATIVE)
     (out/'native.inc').write_text((HERE/'private_runtime/carbon_daynight.h').read_text())
+    (out/'carbon_water.h').write_bytes((HERE/'private_runtime/carbon_water.h').read_bytes())
     (out/'carbon_daynight_shader.h').write_bytes((HERE/'private_runtime/carbon_daynight_shader.h').read_bytes())
     (out/'carbon_worldreflect_shader.inc').write_bytes((HERE/'private_runtime/carbon_worldreflect_shader.inc').read_bytes())
     (out/'carbon_daynight_grade.h').write_bytes((HERE/'private_runtime/carbon_daynight_grade.h').read_bytes())

@@ -4,13 +4,18 @@ Good: 3,024 checks (216 Metal comparisons), max error 5.96e-8. Missing N.L:
 54 failures / max .600000024; ignored night: 108 / .622814953. Lost submission
 restoration fails active=1, count-restored=0. A later pass overwriting constants
 fails native check 8; good noon/dusk/midnight each pass 70 assertions, seven
-uploads. Unlinked Off passes four assertions; unlinked On exits 2 explicitly.
+uploads. Palmont default noon passes the same 70 checks with the lifted
+ambient. Forcing the old Off default fails check 10 (first ambient channel).
+Unlinked Off passes four assertions; unlinked On exits 2 explicitly.
 The fixture links the complete shared math unit with NFS_GAME=2 and executes
 production bytecode/callbacks. The free clock completes a day in 60 minutes.
 Carbon cycle/rate=10 advances 5.000000000 h over 50 s; the pinned old
 advance ignores rate and advances .333333333 h, failing the same assertion.
 Fixed/hour=21 holds 21.000000000 h. State checks cover race hold, pause,
 paused phase edits, loading/object replacement, seed and test-hour priority.
+Combined Cross chase with the constructor phase .45: original 11.333333174 h
+and night=0 fail. Midnight and night=1 pass, with 00:00 at the roam handover
+and 01:00 after 150 s. The existing-save fixture stays at 13.999999682 h.
 Live Neutral upload cards (world/normal map, glass, road, facade, tree):
 1,080 cards across PC/X360, both treatment quartets, five weather weights,
 three high-sun weights and noon/+5 deg; max dxy 1.54e-8 (limit .003), max
@@ -261,6 +266,7 @@ NATIVE_HARNESS = r'''
 #include <stdlib.h>
 uint8_t *G;
 int diag_on;
+int postfx_look_variant(const char *name) { (void)name; return 0; }
 static float uploaded[3][4], neutral[4], disc[2][4];
 static unsigned uploads, original_calls, checks;
 uint64_t host_ticks(void) { return 0; }
@@ -352,6 +358,49 @@ int main(int argc,char **argv) {
         CHECK(original_calls==0 && uploads==0);
         free(G); return 0;
     }
+    if (argc==4 && !strcmp(argv[1],"career-start")) {
+        const char *scenario = argv[2];
+        int cross = strcmp(scenario, "load") != 0;
+        double expected = strtod(argv[3], NULL);
+        M32(0xA98284) = 0x400000;
+        M32(0x406a18) = !strcmp(scenario, "quick") ? 1 : 3;
+        carbon_dn_write(0xA99A5C, 0);
+        carbon_dn_write(c.ecx+8, cross ? .45f : .65f);
+        if (!strcmp(scenario, "preseeded"))
+            carbon_daynight_advance(&c, native_advance);
+        if (cross) {
+            M32(0x406a14) = strcmp(scenario, "preseeded") != 0;
+            M32(0x406a1c) = 0x500000;
+            M32(0x500004) = 0x510000;
+            M32(0x510014) = 0x99c27e3b; /* Carbon race string "1.cross". */
+            carbon_dn_write(c.ecx+8, .45f);
+        }
+        carbon_daynight_advance(&c, native_advance);
+        printf("CARBON CAREER %s start=%.9f expected=%.9f night=%.3f\n",
+            scenario, carbon_dn_clock.hour, expected, carbon_dn_clock.sample.night);
+        CHECK(fabs(carbon_dn_clock.hour - expected) < 1e-6);
+        if (expected == 0) {
+            CHECK(carbon_dn_clock.sample.night == 1);
+            M32(0x406a14) = 1;
+            carbon_dn_write(0xA99A5C, 150);
+            carbon_daynight_advance(&c, native_advance);
+            CHECK(carbon_dn_clock.hour == 0);
+            M32(0xA99BBC) = 3;
+            carbon_daynight_advance(&c, native_advance);
+            M32(0xA99BBC) = 6;
+            M32(0x406a14) = M32(0x406a1c) = 0;
+            c.ecx = 0x210000;
+            carbon_dn_write(c.ecx+8, .65f);
+            carbon_dn_write(0xA99A5C, 0);
+            carbon_daynight_advance(&c, native_advance);
+            CHECK(carbon_dn_clock.hour == 0);
+            carbon_dn_write(0xA99A5C, 150);
+            carbon_daynight_advance(&c, native_advance);
+            CHECK(carbon_dn_clock.hour == 1);
+            printf("CARBON CAREER handover=00:00 after 150 s=01:00\n");
+        }
+        free(G); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"state")) {
         carbon_dn_write(0xA99A5C,0);
         carbon_daynight_advance(&c,native_advance);
@@ -440,7 +489,9 @@ int main(int argc,char **argv) {
     CHECK(carbon_dn_float(0x200020)==0.6f && carbon_dn_float(0x200030)==0.19f);
     void (*callbacks[])(Cpu *,void (*)(Cpu *))={carbon_daynight_world,carbon_daynight_normalmap,carbon_daynight_glass,carbon_daynight_reflect,carbon_daynight_sky};
     const float sun[]={0.6f,0.48f,0.22f}, night_sun[]={0.025f,0.035f,0.055f};
-    const float ambient[]={0.19f,0.24f,0.32f}, night_ambient[]={0.012f,0.018f,0.035f};
+    const float *ambient=carbon_dn_clock.record.ambient;
+    float y=.2126f*ambient[0]+.7152f*ambient[1]+.0722f*ambient[2];
+    int palmont=argc==4 && !strcmp(argv[3],"palmont");
     double height=fabs(cos((carbon_dn_clock.hour-12)*acos(-1.0)/12)*cos(0.5));
     float weight=(float)fmin(1,height/DAYNIGHT_SUN_HEIGHT);
     for (int i=0;i<5;++i) {
@@ -449,7 +500,8 @@ int main(int argc,char **argv) {
         CHECK(uploads==(unsigned)i+1 && uploaded[1][3]==n);
         for(int k=0;k<3;++k) {
             CHECK(fabsf(uploaded[1][k]-weight*carbon_dn_clock.record.diffuse[k])<0.000001f);
-            CHECK(fabsf(uploaded[2][k]-carbon_dn_clock.record.ambient[k])<0.000001f);
+            float expected_ambient=palmont ? 1.25f*(ambient[k]+.70f*(y-ambient[k])) : ambient[k];
+            CHECK(fabsf(uploaded[2][k]-expected_ambient)<0.000001f);
             CHECK(uploaded[0][k]==carbon_dn_float(0x200160+4*k));
         }
         CHECK(uploaded[0][3]==0 && fabsf(uploaded[2][3]-weight)<0.000001f);
@@ -477,6 +529,7 @@ def native_fixture(out):
     moon_tokens.write_bytes(pe.read(0x00C0F794, 1764))
     source = (HERE/'private_runtime/carbon_daynight.h').read_text()
     (out/'carbon_daynight_shader.h').write_text((HERE/'private_runtime/carbon_daynight_shader.h').read_text())
+    (out/'carbon_water.h').write_bytes((HERE/'private_runtime/carbon_water.h').read_bytes())
     (out/'carbon_daynight_sky.h').write_text((HERE/'private_runtime/carbon_daynight_sky.h').read_text())
     (out/'carbon_worldreflect_shader.inc').write_text((HERE/'private_runtime/carbon_worldreflect_shader.inc').read_text())
     (out/'carbon_daynight_grade.h').write_text((HERE/'private_runtime/carbon_daynight_grade.h').read_text())
@@ -487,6 +540,8 @@ def native_fixture(out):
     base = ['clang', '-DNFS_GAME=2', '-O1', '-g', '-w', '-fsanitize=address,undefined', '-I', ROOT/'runtime', '-I', HERE, '-I', out, '-I', HERE/'out/carbon/runtime', out/'native.c']
     old = dict(os.environ)
     try:
+        # Keep the raw record comparisons independent of the Palmont default.
+        os.environ['NFS_CARBON_DAYLIGHT'] = 'off'
         for key in ('NFS_DAYNIGHT_MODE','NFS_DAYNIGHT_HOUR','NFS_TEST_DAYNIGHT_START','NFS_TEST_DAYNIGHT_RATE','NFS_TEST_DAYNIGHT_HOUR'):
             os.environ.pop(key,None)
         for name, text in controls.items():
@@ -501,6 +556,11 @@ def native_fixture(out):
                 if hour == 12: os.environ.pop('NFS_DAYNIGHT', None)
                 else: os.environ['NFS_DAYNIGHT'] = 'on'
                 print(name+': '+run([binary, n, phase], expected=0 if name == 'good' else 1))
+        noon = dict(os.environ, NFS_TEST_DAYNIGHT_HOUR='12')
+        palmont = [out/'native-good', 0, .5, 'palmont']
+        print('Palmont old default: '+run(palmont, env=noon, expected=1))
+        del noon['NFS_CARBON_DAYLIGHT']
+        print('Palmont default: '+run(palmont, env=noon))
         (out/'native.inc').write_text(source)
         orbit_env = dict(os.environ, NFS_DAYNIGHT='on', NFS_WORLD_LIGHTING='original', NFS_TEST_DAYNIGHT_HOUR='0')
         orbit_env.pop('NFS_CARBON_MOON_ORBIT', None)
@@ -522,6 +582,28 @@ def native_fixture(out):
             print(run([out/'native-good', 'd65'], env=env))
         os.environ.pop('NFS_TEST_DAYNIGHT_HOUR', None)
         print('good: '+run([out/'native-good', 'clock']))
+        career_env = dict(os.environ, NFS_DAYNIGHT='on', NFS_DAYNIGHT_MODE='game')
+        career_env.pop('NFS_CARBON_TRACK_OVERLAY', None)
+        career = [out/'native-good', 'career-start']
+        print('standalone: '+run([*career, 'cross', '11.333333333'], env=career_env))
+        career_env['NFS_CARBON_TRACK_OVERLAY'] = 'combined'
+        print('existing save: '+run([*career, 'load', '14'], env=career_env))
+        print('non-career: '+run([*career, 'quick', '11.333333333'], env=career_env))
+        print('Combined: '+run([*career, 'cross', '0'], env=career_env))
+        print('Combined preseeded: '+run([*career, 'preseeded', '0'], env=career_env))
+        print('Combined cycle: '+run([*career, 'cross', '0'], env={**career_env, 'NFS_DAYNIGHT_MODE': 'cycle'}))
+        print('Combined fixed: '+run([*career, 'cross', '21'],
+              env={**career_env, 'NFS_DAYNIGHT_MODE': 'fixed', 'NFS_DAYNIGHT_HOUR': '21'}))
+        print('Combined explicit seed: '+run([*career, 'cross', '22'],
+              env={**career_env, 'NFS_TEST_DAYNIGHT_START': '22'}))
+        no_prologue = source.replace('int prologue = input.career && carbon_dn_cross_prologue(event);',
+                                     'int prologue = 0;')
+        assert no_prologue != source
+        (out/'native.inc').write_text(no_prologue)
+        binary = out/'native-no-prologue'
+        run([*base, ROOT/'runtime/daynight.c', ROOT/'runtime/daynight_clock.c', '-o', binary])
+        print('unseeded Combined control: '+run([binary, 'career-start', 'cross', '0'],
+              expected=1, env=career_env))
         os.environ['NFS_DAYNIGHT_MODE'] = 'cycle'
         os.environ['NFS_TEST_DAYNIGHT_RATE'] = '10'
         os.environ['NFS_TEST_DAYNIGHT_START'] = '9'
@@ -568,6 +650,7 @@ COLOUR_HARNESS = r'''
 #include <string.h>
 uint8_t *G;
 int diag_on;
+int postfx_look_variant(const char *name) { (void)name; return 0; }
 uint64_t host_ticks(void) { return 0; }
 uint64_t diag_current_frame(void) { return 0; }
 void diag_event(const char *fmt,...) { (void)fmt; }
@@ -742,6 +825,7 @@ def colour_fixture(out):
     reference+='\nstatic void ambient_rgb(uint32_t tod,float out[3])'+mw_body('ambient_rgb')
     (out/'mw_reference.inc').write_text(reference)
     source=(HERE/'private_runtime/carbon_daynight.h').read_text()
+    (out/'carbon_water.h').write_bytes((HERE/'private_runtime/carbon_water.h').read_bytes())
     harness=COLOUR_HARNESS.replace('static void native(Cpu *c)',
         'static float tree_vs[2][4];\nstatic void tree_capture(Cpu*c){memcpy(tree_vs,vs[250],sizeof tree_vs);}\nstatic void native(Cpu *c)')
     (out/'colour.c').write_text(harness)
@@ -774,6 +858,7 @@ def colour_fixture(out):
     (out/'native.inc').write_text(source)
 
 def main(effects=HERE/'out/carbon/effects'):
+    os.environ['NFS_CARBON_DAYLIGHT'] = 'off'   # the clock alone; private_daynight_grade_test checks Palmont's daylight
     image = HERE/'out/carbon/image.json'
     if not image.is_file() or not Path(json.loads(image.read_text())['exe']).is_file():
         print('SKIP: private sky image absent'); return 3
@@ -788,7 +873,7 @@ def main(effects=HERE/'out/carbon/effects'):
     hooks = json.loads((HERE/'private_runtime/hooks/daynight.json').read_text())
     assert {row['address'] for row in hooks['hooks']} == {
         '00748B50', '00748A70', '00748AE0', '00749790', '007497F0',
-        '007F1080', '007F12A0', '007F13D0'}
+        '007F1080', '007F12A0', '007F13D0', '0073E3B0', '007D1C90'}
     for entry in feature['bindings'].values():
         assert hashlib.sha256((HERE/'private_runtime'/entry['source']).read_bytes()).hexdigest() == entry['sha256']
     out = ignored_output(HERE/'out/carbon/daynight_check')

@@ -1,11 +1,11 @@
 """Scoped street-flare curve, car flares, cone parking, queued diagnostics and
 exact stack restoration.
 
-Good: 281 checks / 0 failures (exit 0). Factor always one: 287 checks /
-59 failures. Wrong scope (the original missed scene path): 286 / 32.
-All scene kinds scaled: 279 / 15. Dusk-gain=1: 281 / 26.
-Missing restoration: 281 / 4. Cones always native (old code): 278 / 17.
-Car flares always native (old code): 285 / 16.
+Good: 306 checks / 0 failures. Restoring either road-stud or bend-beacon
+glows: 307 / 3 each. Factor always one: 330 / 77. Wrong scope: 329 / 50.
+All scene kinds scaled: 297 / 22. Dusk-gain=1: 306 / 26.
+Missing restoration: 306 / 4. Cones always native: 303 / 17.
+Car flares always native: 310 / 16.
 Every broken variant and the original provider exit 1.
 The native scene batch executes; the flare callee models queue rejection and native
 in-place intensity attenuation. Pinned translated fragments establish the ABI
@@ -60,7 +60,8 @@ HARNESS = r'''
 uint8_t *G;
 int diag_on;
 static unsigned checks, failures, walks, flares, events, shot_queries;
-static float night=1, expected_intensity=1;
+static float night=1, expected_intensity=1, daylight_weight, reflector_expected=1;
+float carbon_daylight_weight(void) { return daylight_weight; }
 static uint64_t frame=4799;
 static int capture=1, visible=1, attenuate=1;
 static unsigned event_count;
@@ -111,7 +112,7 @@ void f_0073A160(Cpu *c);
 static void native_flare(Cpu *c) {
     ++flares;
     int street=M8(M32(c->esp+8)+0x2c)==13,car=M32(c->esp)==0x007CC646u;
-    CHECK(MF32(c->esp+0x10)==(car?car_expected:street?expected_intensity:1));
+    CHECK(MF32(c->esp+0x10)==(car?car_expected:street?expected_intensity:reflector_expected));
     if(car) ++car_calls; else if(street) ++street_calls; else ++other_calls;
     /* One rejected flare proves diagnostics count queue additions, not calls. */
     if(M32(c->esp+8)!=0x00B43860u) ++M32(0x00B4CF38u);
@@ -156,6 +157,26 @@ int main(void) {
         night=0.125f;world(1,0.25f,1,0.25); /* Transition. */
         night=0.25f;world(3,0.5f,0,0);world(4,0.5f,0,0);
     }
+    /* Native street lamp curve stays independent. The other scene record
+     * is a road stud, bend beacon or unrelated marker. */
+    M32(0x00B42F08u)=1; /* 007508DD gates type 29 by the blink phase. */
+    const unsigned types[]={14,29,30};
+    for (unsigned i=0;i<3;++i) {
+        unsigned kind=types[i];
+        M8(0x00B43890u+0x2c)=kind;
+        for (unsigned step=0;step<=2;++step) {
+            daylight_weight=.5f*step;
+            reflector_expected=kind==30 ? 1 : 1-daylight_weight;
+            unsigned before=other_calls;
+            Cpu scene=initial(1);
+            diag_on=0;night=0;
+            carbon_daynight_lamps_world(&scene,carbon_orig_007507D0);
+            CHECK(other_calls-before==(reflector_expected>0));
+            CHECK(scene.esp==0x10004);
+        }
+    }
+    M8(0x00B43890u+0x2c)=14;
+    reflector_expected=1;daylight_weight=0;diag_on=1;
     /* The scope must end on return, including direct/non-world flare calls. */
     expected_intensity=1;Cpu c=initial(1);MF32(c.esp+0x10)=1;
     f_0074D330(&c);CHECK(MF32(0x10010)==0.5f);
@@ -312,6 +333,8 @@ def main():
     (out/'fixture.c').write_text(HARNESS)
     variants = (
         ('good', production, 0),
+        ('stud-native', production.replace('kind == 14 || kind == 29','kind == 29'),1),
+        ('beacon-native', production.replace('kind == 14 || kind == 29','kind == 14'),1),
         ('always-one', production.replace('fminf(1.0f, carbon_dn_lamps_dusk_gain * carbon_daynight_night())','1.0f'),1),
         ('wrong-scope', production.replace('carbon_dn_lamps_scope.depth && M8(M32(c->esp + 8) + 0x2c) == 13','0'),1),
         ('all-scene', production.replace('M8(M32(c->esp + 8) + 0x2c) == 13','1'),1),

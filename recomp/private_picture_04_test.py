@@ -269,7 +269,9 @@ def main():
             elif variant == 'startup-latch':
                 pacing = pacing.replace('carbon_frame_limit_choice = &limit.value;', '/* broken: no loaded-value binding */')
             elif variant == 'no-look-hold':
-                selected = selected.replace('held |= postfx_ab_hold();', '(void)0;')
+                guard = 'held |= carbon_look_holding;'
+                assert selected.count(guard) == 1
+                selected = selected.replace(guard, '(void)0;')
             elif variant == 'aa-no-poll':
                 selected_present = selected_present.replace('    if (diag_on) (void)aa_game_get();', '')
             elif variant == 'prepaused-sound-leak':

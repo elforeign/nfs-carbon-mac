@@ -1,9 +1,17 @@
 """Production aerosol phase, mode, transform and lamp contracts.
 
+160 mph wet tyre fixture: Off 2 quads, Speed 6. Forcing the selector
+to return zero gives 2 in Speed and fails the count check.
 Controls: missing-normalization and backward-phase mutants must fail; the old
 renderer lacks the Physical selector/shader and fails the integration checks.
 The companion soft_smoke_test compiles all six production Metal variants and
 executes the actual draw selector and 90 depth-fade cases.
+Native Metal controls below replay the second-version road card at dusk
+and original unbounded RGB in the forest. 64 white sprites at 25% alpha
+give .0799 vs .0337 in .085 dusk sky and .1152 vs 3.4596 in the forest
+(float target, before display clipping). Low sun ahead/behind gives
+1.44/1.00 sky. The previous .0882 behind exceeded the .085 ceiling.
+Half/full smoke lighting on a 5x5 grid: 25/25 mismatches before, 0/25 after.
 """
 import ctypes
 import math
@@ -27,7 +35,91 @@ def run(args, **kw):
     return result.stdout
 
 
+def wet_spray():
+    # Exercise the real switch, guest batch reservation and output vertices.
+    material = (RT / 'materials.m').read_text()
+    assert 'spray_car(c);' in material and 'spray_start(c);' in material
+    assert 'spray_quad(particle, before);' in material
+    src = r"""
+#include <stdint.h>
+#include <math.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { unsigned esp, ecx, edi, ebx; } Cpu;
+static unsigned char G[0xA00000];
+#define M32(x) (*(uint32_t *)(G+(x)))
+#define MF32(x) (*(float *)(G+(x)))
+#define PARTICLE_CURSOR 0x93cb1c
+static struct { uint64_t frames; } dev;
+static int particle_vid=1, diag_on;
+static int postfx_look_variant(const char *v) {return 0;}
+static int rt_paint_car(Cpu *c) {return 1;}
+static int rain_cover_wheel(float x,float y,float z) {return z==9;}
+static int particles_physical_enabled(void) {return !getenv("RETAIL_PARTICLES");}
+#include "tyre_spray.h"
+int main(int argc,char **argv) {
+    // One covered frame hardly dims the trail, a real roof dries it within 0.4 s, a new or lost wheel starts right.
+    if (spray_shelter(5,0,1) != 0 || spray_shelter(5,1,1+1/60.f) > .05f || spray_shelter(5,0,1+2/60.f) > .001f) return 2;
+    float dry=0; for (int i=3;i<=30;i++) dry=spray_shelter(5,1,1+i/60.f);
+    if (dry != 1 || spray_shelter(5,0,3) != 0 || spray_shelter(6,1,3) != 1) return 3;
+    Cpu c={.esp=100,.edi=300,.ebx=500};
+    M32(c.esp)=0x503dfc; M32(c.esp+12)=2;
+    M32(c.edi+0x8c)=42; M32(c.ebx)=atoi(argv[1]);
+    // An already detached slip group still identifies its water, independent of speed.
+    M32(42+0x70)=600;M32(604)=700;M32(700+0x20)=0x98c0d7ac;
+    spray_light_start(&c);
+    if (!spray_sky_light()) { puts("original light"); return spray_medium==-1 ? 0 : 9; }
+    if (spray_medium!=1) return 4;
+    M32(c.edi+0x80)=1200; M32(c.edi+0x84)=1400;
+    MF32(1200+0x58)=9; spray_light_start(&c);
+    float k[4]={0}; spray_light_constants(k);
+    if (k[2]!=.5f || k[3]!=1) return 8;
+    M32(604)=800; M32(800+0x10)=700; spray_light_start(&c);
+    if (spray_medium!=1) return 5;
+    M32(700+0x20)=0x0aee9ee6; spray_light_start(&c);
+    if (spray_medium!=0) return 6;
+    M32(700+0x20)=0; spray_light_start(&c);
+    if (spray_medium!=-1) return 7;
+    spray_frame=dev.frames; spray_count=1;
+    spray_wheels[0]=(SprayWheel){.group=42,.wet=atof(argv[2]),.speed=71.5264f};
+    if (spray_enabled()) spray_start(&c);
+    M32(PARTICLE_CURSOR)=2000;
+    M32(PARTICLE_CURSOR+4)=2000+96*M32(c.esp+12);
+    M32(0x93cb08)=8;
+    for (unsigned i=0;i<2;i++) {
+        unsigned p=1000+128*i,before=M32(PARTICLE_CURSOR);
+        MF32(p+12)=.5f; MF32(p+0x50)=4-2*i;
+        M32(before+12)=32u<<24;
+        M32(PARTICLE_CURSOR)+=96;
+        if (spray_active) spray_quad(p,before);
+    }
+    if (M32(PARTICLE_CURSOR)>M32(PARTICLE_CURSOR+4) ||
+        M32(PARTICLE_CURSOR)!=2000+24*M32(0x93cb08)) return 1;
+    printf("%u %u\n",M32(0x93cb08)/4,M32(2000+12)>>24);
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / 'spray'
+        run(['clang', '-std=c11', '-I', RT, '-x', 'c', '-', '-o', binary], input=src)
+        def sample(mode, used=2, wet=1, **extra):
+            env = dict(os.environ, NFS_TYRE_SPRAY=mode, NFS_SPRAY_LIGHT='sky', **extra)
+            return list(map(int, run([binary, used, wet], env=env).split()))
+        # Unset keeps the light the owner approved.
+        env = {k: v for k, v in os.environ.items() if k != 'NFS_SPRAY_LIGHT'}
+        assert run([binary, 2, 1], env=env).strip() == 'original light'
+        off, speed = sample('off'), sample('speed')
+        print('160 mph quads and alpha', off, speed)
+        assert off == [2, 32] and speed[0] >= 6 and speed[1] > off[1]
+        assert sample('speed', 1023)[0] == 3
+        assert sample('speed', 1024)[0] == 2
+        assert sample('speed', wet=0) == [2, 0]
+        # Unset follows the particle setting: on with Physical, the original spray otherwise.
+        assert sample('') == speed and sample('', RETAIL_PARTICLES='1') == off
+
+
 def main():
+    wet_spray()
     source = (RT / 'particles_physical.c').read_text()
     material = (RT / 'materials.m').read_text()
     render = mw_source(RT / 'render.m')
@@ -87,6 +179,7 @@ int diag_on;
 uint64_t frame_serial=1;
 int postfx_look_variant(const char *v){(void)v;return 0;}
 void diag_event(const char *format,...){(void)format;}
+float daynight_sky_factor(float p,float z,float t){return p;}
 void lighting_particle_scene(float *a,float *s,float *d){
   for(int i=0;i<3;++i){a[i]=.2f;s[i]=.5f;d[i]=i==2;}
 }
@@ -105,6 +198,30 @@ int main(int argc,char **argv){
   assert(m.k[4][0]==1 && m.k[5][1]==.5f && fabsf(m.k[6][2]-1.f/3)<1e-6f);
   assert(m.k[7][0]==-3 && m.k[7][3]==.25f);
   assert(m.k[8][3]==.682f && m.k[9][3]==.93f && m.k[8][0]==.2f);
+  m.k[11][3]=1;particles_physical_constants(&m,1,viewport);
+  assert(m.k[8][3]==.85f && m.k[9][3]==1);
+  // Four vertical faces split at the horizon, plus the two poles. Put
+  // red below, green on the upper sides and blue at the zenith.
+  static uint8_t pixels[6*4096];
+  float up[6][3]={{0,-1,0},{0,-1,0},{0,0,-1},{0,0,1},{0,-1,0},{0,-1,0}};
+  for(int f=0;f<6;f++)for(int y=0;y<16;y++)for(int x=0;x<16;x++){
+    int c=f==3?0:f==2||y<8?2:1;
+    pixels[4096*f+256*y+4*x+c]=255;
+  }
+  M32(0x009B392C)=0x7000;
+  particles_physical_sky(pixels,up);
+  particles_physical_constants(&m,1,viewport);
+  assert(m.k[8][0]==0 && fabsf(m.k[8][1]-.836f)<.001f && fabsf(m.k[8][2]-.6125f)<.001f);
+  frame_serial+=25; MF32(0x7070)=.8f;
+  particles_physical_constants(&m,1,viewport);
+  assert(m.k[8][0]==.4f);
+  MF32(0x7008)=1; ++frame_serial;
+  particles_physical_constants(&m,1,viewport);
+  assert(fabsf(m.k[8][0]-.13f)<1e-6f && m.k[9][0]==0);
+  m.k[11][3]=-1;
+  particles_physical_constants(&m,1,viewport);
+  assert(m.k[8][0]==.2f && m.k[9][0]==.5f);
+  frame_serial=1;
   Cpu cpu={0};cpu.esp=0x1000;
   M32(0x1004)=0x4000;M32(0x4004)=1;M32(0x1008)=0x5000;M32(0x100c)=0x6000;
   MF32(0x1010)=.5f;M32(0x5008)=0x9DB90133;
@@ -154,12 +271,43 @@ int main(int argc,char **argv){
         # Native compute runs the same vector light function injected into all
         # six fragment variants, including its sun sign, shadow and lamp phase.
         shader = tmp / 'phase.metal'
+        # Exercise the fragment's light call at both replay sizes with one set
+        # of recorded constants. Substitute only the raster and depth inputs.
+        call = re.search(r'float3 lit=(particle_light\(.*?\));', source)[1]
+        call = call.replace('o.c0.a', '.25f').replace('pi.pos', 'p').replace('physical_visibility', 'visibility')
+        call = call.replace('smoke_depth.get_width()', 'width').replace('smoke_depth.get_height()', 'height')
+        albedo = re.search(r'float3 albedo=(.*?);', source)[1]
+        colour = re.search(r'o.c0.rgb=(.*?);', source)[1]
         shader.write_text('#include <metal_stdlib>\nusing namespace metal;\n'
             'struct MatConsts {float4 k[12];};\n' + msl + '''
+static float3 light_at(float4 p, constant MatConsts &m, constant ParticleLamps &lamps,
+                       float visibility, uint width, uint height) {
+  return ''' + call + ''';
+}
 kernel void evaluate(device float4 *out [[buffer(0)]], constant MatConsts &m [[buffer(1)]],
                      constant ParticleLamps &lamps [[buffer(2)]]) {
-  out[0]=float4(particle_light(float4(.5f,.5f,.5f,1.0f),m,lamps,1.0f),1.0f);
-  out[1]=float4(particle_light(float4(.5f,.5f,.5f,1.0f),m,lamps,0.0f),1.0f);
+  out[0]=float4(light_at(float4(.5f,.5f,.5f,1.0f),m,lamps,1.0f,1,1),1.0f);
+  out[1]=float4(light_at(float4(.5f,.5f,.5f,1.0f),m,lamps,0.0f,1,1),1.0f);
+  if(m.k[10].x==2.0f || m.k[10].w>=1.0f) {
+    float4 tex=1.0f,v0=1.0f;
+    if(m.k[10].w>1.0f){tex.rgb=.697f;v0.rgb=.5f;}
+    float3 lit=out[0].xyz;
+    float3 albedo=''' + albedo + ''';
+    float3 src=''' + colour + ''';
+    float3 rgb=0.0f;
+    for(int i=0;i<64;++i) rgb=mix(rgb,src,.25f);
+    out[0].xyz=rgb;
+  }
+  if(m.k[6].w < 0) {
+    int misses=0;
+    for(int i=0;i<25;++i) {
+      float2 xy=float2(2*(i%5)+1,2*(i/5)+1);
+      float3 full=light_at(float4(xy,.5f,1),m,lamps,1,10,10);
+      float3 halfLight=light_at(float4(xy*.5f,.5f,1),m,lamps,1,5,5);
+      if(any(full!=halfLight)) ++misses;
+    }
+    out[0].x=float(misses);
+  }
 }
 ''')
         native = tmp / 'native.m'
@@ -169,7 +317,7 @@ kernel void evaluate(device float4 *out [[buffer(0)]], constant MatConsts &m [[b
 #include <math.h>
 typedef struct {float k[12][4];} Constants;
 typedef struct {float k[17][4];} Lamps;
-static float phase(float mu){float g=.682f;return (1-g*g)/powf(1+g*g-2*g*mu,1.5f);}
+
 int main(int argc,char **argv){@autoreleasepool {
   id<MTLDevice> device=MTLCreateSystemDefaultDevice();
   if(!device){puts("SKIP native particles: no Metal device");return 3;}
@@ -180,13 +328,34 @@ int main(int argc,char **argv){@autoreleasepool {
   id<MTLComputePipelineState> pipeline=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"evaluate"] error:&error];
   if(!pipeline)return 1;
   id<MTLCommandQueue> queue=[device newCommandQueue];int checks=0;
-  for(int test=0;test<3;++test){
+  for(int test=0;test<14;++test){
     Constants m={0};Lamps lamps={0};
     m.k[3][0]=2;m.k[3][1]=-2;m.k[11][0]=-1;m.k[11][1]=1;
     for(int i=0;i<4;++i)m.k[4+i][i]=1;
+    if(test==3){m.k[3][0]=.2f;m.k[3][1]=-.2f;m.k[6][3]=-1;} // perspective rays
     m.k[8][3]=.682f;m.k[9][3]=.93f;m.k[10][2]=test==1?-1:1;
     for(int i=0;i<3;++i){m.k[8][i]=test==2?0:.2f;m.k[9][i]=test==2?0:.5f;}
     if(test==2){lamps.k[0][0]=1;lamps.k[1][2]=1;lamps.k[1][3]=1;lamps.k[2][2]=-1;lamps.k[2][3]=60;}
+    if(test>=8) {
+      // Dusk, two low-sun directions, Highlands, roof and night.
+      int forest=test==11, dusk=test==8;
+      int second=dusk && argc>2 && argv[2][0]=='s';
+      int old=forest && argc>2 && argv[2][0]=='o';
+      float sky=second?.89f:old?1.f:forest?.35f:test==13?.13f:sqrtf(.085f);
+      m.k[2][3]=second?-1:0;
+      m.k[10][3]=1; m.k[11][3]=old?-1:1; m.k[11][2]=test==12;
+      m.k[8][3]=old?.682f:.85f;m.k[9][3]=old?.93f:1;
+      m.k[6][0]=1; m.k[6][2]=0;
+      m.k[10][0]=(test==10?-1:1)*sqrtf(.96f); m.k[10][2]=.2f;
+      for(int i=0;i<3;i++){m.k[8][i]=sky;m.k[9][i]=test==9||test==10?.4f:0;}
+    } else if(test==7){
+      // Dry smoke, oblique sun and measured median texture.
+      m.k[10][0]=.8f;m.k[10][2]=.6f;m.k[10][3]=1.f/.9948f;
+    } else if(test>=4){
+      m.k[10][3]=1;m.k[10][0]=2;m.k[11][3]=test==6?-1:1;m.k[11][2]=test==5?1:0;
+      m.k[8][3]=test==6?.682f:.85f;m.k[9][3]=test==6?.93f:1;
+      for(int i=0;i<3;++i){m.k[8][i]=1;m.k[9][i]=0;}
+    }
     id<MTLBuffer> output=[device newBufferWithLength:32 options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> command=[queue commandBuffer];id<MTLComputeCommandEncoder> e=[command computeCommandEncoder];
     [e setComputePipelineState:pipeline];[e setBuffer:output offset:0 atIndex:0];
@@ -194,8 +363,43 @@ int main(int argc,char **argv){@autoreleasepool {
     [e dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[e endEncoding];
     [command commit];[command waitUntilCompleted];if(command.status!=MTLCommandBufferStatusCompleted)return 1;
     float *v=output.contents;
-    float expected=.93f*(.2f+.5f*phase(test==1?-1:1)), dark=.93f*.2f;
-    if(test==2)expected=dark=.93f*powf(1-.5f/60,2)/(1+.25f/64)*phase(1);
+    if(test==3){
+      printf("%s half/full smoke lighting: %.0f/25 mismatches\n",v[0]?"FAIL":"PASS",v[0]);
+      if(v[0])return 1;
+      continue;
+    }
+    float gain=1+(1-powf(.75f,32))*(1/(1-powf(.75f,8))-1);
+    if(test>=8){
+      float y=v[0]*v[0],ratio=y/.085f;
+      const char *name[]={"dusk","ahead","behind","forest","roof","night"};
+      printf("%s linear %.4f\n",name[test-8],y);
+      if(!isfinite(y) || (test==8 && (ratio<.6f||ratio>1)) ||
+         (test==9 && (ratio<.9f||ratio>1.5f)) || (test==10 && (ratio<.5f||ratio>1)) ||
+         (test==11 && y>.15f) || (test==12 && y>.04f) || (test==13 && y>=.02f)){
+        fprintf(stderr,"%s failed %.4f\n",name[test-8],y);return 1;
+      }
+      continue;
+    }
+    if(test>=4){
+      float card=test==7?sqrtf(.2f*.2f+.5f*.5f*.6f):test==5?.34f:1.f;
+      float ratio=v[0]*v[0]/(card*card);
+      if(!isfinite(ratio) || (test==6 ? ratio<=1 : ratio<.5f || ratio>1)) {
+        fprintf(stderr,"dense plume/card %.5f out of range\n",ratio);return 1;
+      }
+      if(test==7){
+        printf("64 dry sprites, linear plume/card %.4f\n",ratio);
+        continue;
+      }
+      printf("64 sky-only sprites, %s %.4f vs card %.4f\n",test==6?"old":test==5?"roof":"open",v[0],card);
+      for(int c=0;c<3;++c) {
+        if(!isfinite(v[c]) || (test==6 ? v[c]<=card : fabsf(v[c]-sqrtf(.94f)*card)>.0001f))return 1;
+      }
+      continue;
+    }
+    float sky=.2f, card=sqrtf(sky*sky+(test==1?0:.25f));
+    float expected=sqrtf(.93f*fminf(card*card,gain*(sky*sky*.8f+(card*card-sky*sky))));
+    float dark=sqrtf(.93f*gain*.8f)*.2f*.34f;
+    if(test==2)expected=dark=sqrtf(.93f*gain*.5f)*powf(1-.5f/60,2)/(1+.25f/64);
     for(int c=0;c<3;++c){
       if(!isfinite(v[c]) || fabsf(v[c]-expected)>expected*.0002f+1e-5f || fabsf(v[4+c]-dark)>dark*.0002f+1e-5f){
         fprintf(stderr,"native test %d channel %d: %g/%g expected %g/%g\n",test,c,v[c],v[4+c],expected,dark);return 1;}
@@ -212,6 +416,16 @@ int main(int argc,char **argv){@autoreleasepool {
         assert result.returncode in (0, 3), result.stderr[-3000:]
         if result.returncode == 3:
             raise SystemExit(3)
+        for arm, case in (('second', 'dusk'), ('old', 'forest')):
+            bad = subprocess.run([str(binary), str(shader), arm], capture_output=True, text=True)
+            assert bad.returncode == 1 and case+' failed' in bad.stderr, bad.stderr[-500:]
+            print(arm, bad.stderr.strip())
+        original = shader.read_text()
+        for gain in ('.5f', '2.0f'):
+            shader.write_text(original.replace('out[0].xyz=rgb;', f'out[0].xyz=rgb*{gain};'))
+            bad = subprocess.run([str(binary), str(shader)], capture_output=True, text=True)
+            assert bad.returncode == 1 and 'dense plume/card' in bad.stderr, bad.stderr[-500:]
+            print(bad.stderr.strip())
 
 
 if __name__ == '__main__':

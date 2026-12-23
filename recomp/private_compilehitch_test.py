@@ -3,7 +3,9 @@
 Production catalogue/lookup/cache/submission with a counting compiler double:
 fixed cold draw compiles 0; original catalogue (warmup removed) 3, exit 1.
 Warm history: fixed glow records 3; original whitelist 0, exit 1.
-Synthetic SM2/SM3 programs; no game image, Metal device or history reads.
+Synthetic SM2/SM3 glow programs. With the retail WATER effect, cold water
+draw compiles 0 and both scene blends resolve. Removing the preload gives
+1 draw compile and 0 matching pipelines (exit 1). No Metal device required.
 Autodiscovered by offline_tests.sh. Private source absent: exit 3.
 """
 from pathlib import Path
@@ -24,6 +26,8 @@ PRELUDE = r'''
 #include <string.h>
 #include "host/shaders/sm_translate.h"
 #include "recomp/private_runtime/carbon_ao_glow.h"
+#include "recomp/private_runtime/carbon_water.h"
+unsigned carbon_water_capture_mode(int *enabled) { *enabled=1; return 0; }
 enum { HL_RECEIVER=0x10000, HL_CASTER=0x20000, HL_RAY_RECEIVER=0x30000, HL_VARIANTS=0x30000 };
 static int rt_shadow_requested(void) { return 0; }
 enum { MAT_VARIANT_WATER=0x100, MAT_VARIANT_GLASS, MAT_VARIANT_TREES,
@@ -78,6 +82,36 @@ static void shader_catalogue_warm(void) {}
 MAIN = r'''
 int main(int argc,char **argv) { @autoreleasepool {
  scratch=argv[1];shader_cache_warm();
+ if(argc==3) {
+  FILE *f=fopen(argv[2],"rb");if(!f)return 2;
+  fseek(f,0,SEEK_END);long bytes=ftell(f);rewind(f);
+  uint32_t *blob=malloc(bytes);
+  if(fread(blob,1,bytes,f)!=(size_t)bytes)return 2;fclose(f);
+  shader_preload_blob(blob,bytes/4,"IDI_WATERSHADER_FX");
+  Obj ps={0};
+  for(int i=0;i<nshaders;++i) {
+   ShaderEntry *e=shaders[i];
+   if(!e->variant && fnv(e->tokens,e->ntokens*4,1469598103934665603ull)==CARBON_WATER_PS)
+    ps=(Obj){.tokens=e->tokens,.ntokens=e->ntokens};
+  }
+  if(!ps.tokens)return 2;
+  loading=0;
+  SmOptions opt;sm_default_options(&opt);
+  ShaderEntry *water=get_shader_variant(&ps,&opt,CARBON_WATER_COLOUR);
+  unsigned blends=0,race_blends=0;
+  for(size_t i=0;i<sizeof recipes/sizeof *recipes;++i) {
+   PipelineRecipe r=recipes[i];
+   if(!r.samples && carbon_water_recipe_fragment(r.vertex,r.fragment)==water->key)
+    blends |= 1u << r.blend;
+  }
+  for(size_t i=0;i<sizeof street_circuit_recipes/sizeof *street_circuit_recipes;++i) {
+   PipelineRecipe r=street_circuit_recipes[i];
+   if(r.samples==2 && carbon_water_recipe_fragment(r.vertex,r.fragment)==water->key)
+    race_blends |= 1u << r.blend;
+  }
+  printf("water: draw_compiles=%d blends=%u race_blends=%u\n",draw_compiles,blends,race_blends);
+  return draw_compiles || blends!=3 || race_blends!=3;
+ }
  Obj objects[4]={0};
  for(int i=0;i<4;++i) {
   FILE *f=fopen(argv[i+2],"rb");if(!f)return 2;
@@ -136,6 +170,10 @@ def main():
     code += 'typedef struct { uint32_t serial, variant;' + span('typedef struct { uint32_t serial, variant;', '// The game\'s fx_2_0 resources')
     code += 'static void shader_preload_finish(Obj *s, const SmOptions *opt, uint32_t variant)' + body(source, 'shader_preload_finish')
     code += 'static void shader_preload_variant(Obj *s, const SmOptions *opt, uint32_t variant)' + body(source, 'shader_preload_variant')
+    cache = (ROOT / 'runtime/pipeline_cache.m').read_text()
+    code += cache[cache.index('typedef struct { uint32_t format'):cache.index('_Static_assert')]
+    code += (ROOT / 'recomp/private_runtime/game_pipeline_recipes.h').read_text()
+    code += 'static uint64_t water_vertex_key' + span('static uint64_t water_vertex_key', 'static void shader_preload_blob')
     code += 'static void shader_preload_blob(const uint32_t *words, uint32_t count, const char *name)' + body(source, 'shader_preload_blob')
     code += MAIN
     warm = 'if (v >> 16 == 0xFFFFu) shader_preload_variant(&s, &opt, MAT_VARIANT_AO_GLOW);'
@@ -158,12 +196,24 @@ def main():
         inputs = [str(fixtures / n) for n in ('ps20_misc.bin', 'ps30_loop.bin', 'ps13_misc.bin', 'vs20_math.bin')]
         cases = [('fixed', code, 0), ('original-catalogue', code.replace(warm, ''), 1),
                  ('original-whitelist', code.replace(accept, ''), 1)]
+        effect = ROOT / 'recomp/out/carbon/effects/IDI_WATERSHADER_FX_resource.bin'
+        if effect.is_file():
+            omit = 'shader_preload_water(&s, &opt);'
+            assert omit in code
+            cases.append(('no-water', code.replace(omit, ''), 1))
+        else:
+            print(f'water shader NOT checked, input missing: {effect}')
         for label, text, expected in cases:
             path = tmp / (label + '.m'); path.write_text(text)
             exe = tmp / label
             run(['clang', '-O1', '-w', '-fobjc-arc', '-I', str(ROOT), str(path), *objects,
                  '-framework', 'Foundation', '-lc++', '-o', str(exe)])
             profile = tmp / (label + '-profile'); profile.mkdir()
+            if effect.is_file() and label in ('fixed', 'no-water'):
+                water = tmp / (label + '-water'); water.mkdir()
+                print(label + ': ' + run([str(exe), str(water), str(effect)], expected))
+                if label == 'no-water':
+                    continue
             result = run([str(exe), str(profile), *inputs], expected)
             print(label + ': ' + result.replace('\n', '; '))
     print('PRIVATE COMPILE HITCH PASS')

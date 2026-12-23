@@ -31,6 +31,8 @@ removal at traction 0.5 from 10 rad/s 5.6250 / 5.6250 / plain 7.5000;
 tire-pass-through control exit 1. Bar 1e-4 relative. At 120 and 480 Hz both pass through.
 Also covers 30/60/480 Hz, callback dt/mode/slow motion, task delay ownership,
 accumulator carry, inactive simulation, slot policy at Off/120/60/40 and recovery.
+A held diagnostic shot posts 0 lockstep ticks. The original batch path posts
+1 tick and fails the control. Releasing the held shot resumes with 1 tick.
 Exit 3 without private outputs. Dependencies: carbon_simrate.c,
 carbon_picture_clock.c, game_picture_present.h, features/picture_09.json,
 hooks/picture_09.json, runtime/looppace.h and runtime/overlay.m.
@@ -442,6 +444,29 @@ static void ai_run(int wrapped, int hz, int steps, int local) {
 int main(void) {
     setenv("NFS_CARBON_PRECISE_PACE","0",1);  /* the plain absolute wait this fixture models */
     G=calloc(1,GUEST_BYTES);CHECK(G);
+    if (getenv("FIXTURE_LOOK_LOCKSTEP")) {
+        setenv("NFS_LOCKSTEP","1",1);
+        setenv("BOOT_DIAG_LOOK_AB","wateron",1);
+        reset();
+        diag_on=1;
+        M32(0xA99BBC)=6;
+        M32(M32(0xB4CFE0)+0x24)=3;
+        char shot[64]="/tmp/frame_00120.png";
+        CHECK(!postfx_ab_shot(shot,sizeof shot));
+        Cpu frame=cpu(), batch=cpu();
+        carbon_prepare_real_timestep(&frame,noop);
+        carbon_simrate_batch(&batch,native_00761150);
+        printf("held lockstep ticks=%llu batches=%u\n",(unsigned long long)carbon_lock_ticks,batches);
+        CHECK(!carbon_lock_ticks && !batches && batch.esp==0x80004);
+        CHECK(postfx_ab_shot(shot,sizeof shot));
+        carbon_prepare_real_timestep(&frame,noop);
+        carbon_prepare_real_timestep(&frame,noop);
+        batch=cpu();
+        carbon_simrate_batch(&batch,native_00761150);
+        CHECK(carbon_lock_ticks==1 && batches==1);
+        free(G);
+        return 0;
+    }
     const char *preset = getenv("NFS_SIMHZ_PRESET"), *rate = getenv("NFS_SIMHZ");
     int preset_on = preset && !strcmp(preset, "120");
     int enabled = rate || preset_on;
@@ -734,7 +759,7 @@ def main():
         assert hashlib.sha256(pe.read(int(row['address'],16), witness['length'])).hexdigest() == witness['sha256']
     for variant in ('good', 'pass-through', 'intro-pass-through', 'drift-pass-through', 'busted-pass-through',
                     'burnout-pass-through', 'tire-pass-through', 'cadence-pass-through', 'cadence-gravity-always',
-                    'ai-latest-only', 'realtime-pass-through'):
+                    'ai-latest-only', 'realtime-pass-through', 'lockstep-ignore-hold'):
         with tempfile.TemporaryDirectory(prefix='picture09-') as td:
             tmp = Path(td)
             selected = source
@@ -765,6 +790,10 @@ def main():
                 old = 'if (!carbon_simrate_enabled() || M32(0x00A99660u)) return;'
                 assert selected.count(old) == 1
                 selected = selected.replace(old, 'return;')
+            if variant == 'lockstep-ignore-hold':
+                guard = 'if (diag_on && carbon_look_holds_sim()) {'
+                assert selected.count(guard) == 1
+                selected = selected.replace(guard, 'if (0) {')
             if variant == 'ai-latest-only':
                 old = 'if (!slot || !slot->ai_samples || slot->ai_input != input) {'
                 assert selected.count(old) == 1
@@ -779,6 +808,15 @@ def main():
             command = ['clang', '-O1', '-fsanitize=address,undefined', '-I', str(tmp), '-I', str(ROOT / 'runtime'), '-I', str(HERE), '-I', str(PRIVATE), str(tmp / 'fixture.c'), '-o', str(tmp / 'fixture')]
             result = subprocess.run(command, capture_output=True, text=True)
             assert result.returncode == 0, result.stderr[-5000:]
+            if variant in ('good', 'lockstep-ignore-hold'):
+                env = dict(os.environ, FIXTURE_LOOK_LOCKSTEP='1')
+                result = subprocess.run([str(tmp / 'fixture')], env=env, capture_output=True, text=True)
+                expected = 0 if variant == 'good' else 1
+                print(variant, result.stdout.strip())
+                assert f'held lockstep ticks={expected} batches={expected}' in result.stdout, result.stderr
+                assert result.returncode == expected, result.stderr
+                if variant == 'lockstep-ignore-hold':
+                    continue
             rates = ((None, '120', '30', '60', '480', 'bad', '120suffix') if variant == 'good' else
                      ('30',) if variant in ('burnout-pass-through', 'tire-pass-through') else ('120',))
             cases = [(rate, None) for rate in rates]

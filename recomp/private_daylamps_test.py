@@ -27,6 +27,7 @@ static float night;
 static int draws;
 
 float carbon_daynight_night(void) { return night; }
+float carbon_daylight_weight(void) { return 0; } /* Scene flares are outside the traffic quad. */
 uint64_t diag_current_frame(void) { return 0; }
 int diag_shot_due(uint64_t frame) { (void)frame; return 0; }
 void diag_event(const char *fmt, ...) { (void)fmt; }

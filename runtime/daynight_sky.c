@@ -9,7 +9,10 @@
 #include <strings.h>
 
 static int enabled;
+static int dusk_look;
 static int sun_context;
+int sun_screen;
+static int sun_hide;
 static unsigned sun_draws, sun_polys;
 static int moon_flare_context;
 static unsigned moon_flare_draws[32], moon_flare_polys[32];
@@ -20,6 +23,10 @@ __attribute__((constructor)) static void sky_configure(void) {
     // the moon's bearing and no night dome while the clock runs by default.
     const char *e = getenv("NFS_DAYNIGHT");
     enabled = lighting_env_d65() || !(e && (!strcmp(e, "0") || !strcasecmp(e, "off")));
+    e = getenv("NFS_SUN_HIDE");
+    sun_hide = !(e && (!strcmp(e, "0") || !strcasecmp(e, "off")));
+    e = getenv("NFS_DUSK_LOOK");
+    dusk_look = !(e && (!strcmp(e, "0") || !strcasecmp(e, "off")));
 }
 
 void daynight_sky_configure(void);
@@ -27,7 +34,7 @@ void daynight_sky_configure(void) { sky_configure(); }
 
 // J2 exposes the sampled orbit in the object, but no clock accessor. The phase
 // identifies daylight; at its endpoints the opposing light's positive Z gives
-// the distance below the horizon. Only the first hour matters to the blend.
+// the distance below the horizon. The blend ends 75 minutes past it (60 with NFS_DUSK_LOOK=off).
 float daynight_sky_factor(float phase, float light_z, float tilt) {
     if (!isfinite(phase) || !isfinite(light_z) || !isfinite(tilt)) return 0;
     double hour;
@@ -65,7 +72,20 @@ void f_00503830(Cpu *c) {
 void f_006D04E0_orig(Cpu *c);
 void f_006D04E0(Cpu *c) {
     if (sky_night() > .001f) { c->esp += 8; return; } // ret 4
+    if (c->ecx != 0x93e018u || !sun_hide) {
+        if (diag_on && c->ecx == 0x93e018u) sun_screen = -1;
+        f_006D04E0_orig(c);
+        sun_screen = 0;
+        return;
+    }
+    // Let the guest read the latest fraction unfiltered. render_draw applies
+    // the bounded two-sample average before SunInfo builds the glare layers.
+    float weight = MF32(0x93e020);
+    MF32(0x93e020) = 1;
+    sun_screen = 1;
     f_006D04E0_orig(c);
+    sun_screen = 0;
+    MF32(0x93e020) = weight;
 }
 
 // The skybox effect's three complete ps_1_1 bytecode programs, including CTAB.
@@ -162,6 +182,12 @@ static const char *const sky_night_msl =
     "        if (peak > 0.7f) night *= (0.7f + 0.25f * (1.0f - exp(-(peak - 0.7f) * 4.0f))) / peak;\n"
     "        r.c0.rgb = mix(r.c0.rgb, night, dn[0].x);\n"
     "    }\n";
+
+// Twilight grade over the night dome, amber at the horizon to blue overhead (NFS_DUSK_LOOK).
+static const char *const sky_dusk_msl =
+    "        float twilight = smoothstep(0.0f, 0.25f, dn[0].x) * (1.0f - dn[0].x);\n"
+    "        float3 dusk = mix(float3(1.25f, 0.48f, 0.15f), float3(0.10f, 0.24f, 0.56f), smoothstep(0.18f, 0.78f, V.z));\n"
+    "        r.c0.rgb += dusk * (1.0f - a * 0.6f) * twilight;\n";
 
 static char *splice(const char *src, const char *at, size_t cut, const char *text) {
     char *out = malloc(strlen(src) + strlen(text) + 1);
@@ -288,6 +314,13 @@ char *daynight_sky_patch(const char *src, int pass) {
             "        float3 sky = mix(horizon, atmosphere, smoothstep(0.0f, 0.25f, V.z)) + lunar * 0.992098f;") : NULL;
         free(a);
         a = neutral;
+    }
+    if (a && pass == 1 && dusk_look && !lighting_mode_d65()) {
+        static const char blend[] = "        r.c0.rgb = mix(r.c0.rgb, night, dn[0].x);\n";
+        const char *at = strstr(a, blend);
+        char *dusk = at ? splice(a, at + sizeof blend - 1, 0, sky_dusk_msl) : NULL;
+        free(a);
+        a = dusk;
     }
     char *b = a ? splice(a, a + (args - src), 0, ", constant float4 *dn [[buffer(6)]], texture2d<float> dn_tex [[texture(14)]], sampler dn_smp [[sampler(14)]]") : NULL;
     free(a);

@@ -1,5 +1,5 @@
-"""Basic F10 rows: baseline 60 rows / VRR=-1; good 62 rows / VRR=0,1.
-Removed registration: good exit=0 (62) / broken exit=1 (60 versus 62).
+"""Basic F10 rows: baseline 62 rows / VRR=-1; good 64 rows / VRR=0,1.
+Removed registration: good exit=0 (64) / broken exit=1 (62 versus 64).
 Removed include: compiler rejects the missing initializer. Shared restart body
 under BOOT_BACKGROUND=1: two refusals, zero saves/confirmation/termination/state
 changes. Selected callback closure has zero disabled dependencies. No game runs.
@@ -49,7 +49,7 @@ EXPECTED_IDS = (
     'gameplay.cheat_crew', 'world.carbon_minimap', 'audio.carbon_surround',
     'graphics.look_preset', 'graphics.carbon_coat', 'graphics.carbon_materials', 'graphics.carbon_ao',
     'graphics.carbon_envcube', 'graphics.carbon_reflect_hdr',
-    'graphics.carbon_lamplight', 'graphics.h_rt', 'graphics.rt_info', 'graphics.carbon_rt_sun', 'graphics.carbon_rt_bounce',
+    'graphics.carbon_water', 'graphics.carbon_daylight', 'graphics.carbon_lamplight', 'graphics.h_rt', 'graphics.rt_info', 'graphics.carbon_rt_sun', 'graphics.carbon_rt_bounce',
     'graphics.carbon_path_trace', 'graphics.daynight', 'graphics.daynight_mode', 'graphics.daynight_hour',
     'audio.carbon_limiter', 'audio.carbon_pos_layout', 'controls.adaptive_triggers',
     'gameplay.skip_movies', 'gameplay.heat', 'gameplay.no_catchup', 'gameplay.starting_bonus', 'gameplay.skip_prologue',
@@ -168,10 +168,10 @@ int main(int argc, char **argv) {
     CHECK(argc==2); int expected_vrr=atoi(argv[1]);
     CHECK(settings_count()==0 && settings_get("graphics.variable_refresh")==-1);
     private_settings_init();
-    printf("rows=%d expected=62\n",settings_count());
-    CHECK(settings_count()==62);
+    printf("rows=%d expected=64\n",settings_count());
+    CHECK(settings_count()==64);
     const char *expected[]={ /* EXPECTED_IDS */ };
-    for(int i=0;i<61;++i) CHECK(!strcmp(settings_at(i)->id,expected[i]));
+    for(unsigned i=0;i<sizeof expected/sizeof *expected;++i) CHECK(!strcmp(settings_at(i)->id,expected[i]));
     settings_init();
     CHECK(settings_get("graphics.variable_refresh")==expected_vrr);
     Setting *vrr=settings_find("graphics.variable_refresh"), *restart=settings_find("diag.restart_game");
@@ -244,9 +244,9 @@ def compiled_rows(td):
     settings.write_text(original.replace('    private_basic_rows_init();', ''))
     result = build(); assert result.returncode == 0, result.stderr[-4000:]
     result = run(0)
-    assert result.returncode == 1 and 'rows=60 expected=62' in result.stdout, result.stdout + result.stderr
-    assert 'settings_count()==62' in result.stderr, result.stderr
-    print('negative registration: good exit=0 rows=56 / broken exit=1 rows=60 expected=62')
+    assert result.returncode == 1 and 'rows=62 expected=64' in result.stdout, result.stdout + result.stderr
+    assert 'settings_count()==64' in result.stderr, result.stderr
+    print('negative registration: good exit=0 rows=64 / broken exit=1 rows=62 expected=64')
     settings.write_text(original.replace('#include "game_basic_rows.h"', ''))
     result = build()
     assert result.returncode != 0 and 'private_basic_rows_init' in result.stderr, result.stderr[-4000:]
@@ -328,7 +328,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='private-basic-rows-') as temp:
         compiled_rows(Path(temp))
         crt_exit_check(Path(temp))
-    print('PRIVATE BASIC ROWS PASS: rows 54 -> 56; VRR -1 -> 0/1; unattended restart unchanged; restart after _exit(0) 0 -> 1 waiter')
+    print('PRIVATE BASIC ROWS PASS: rows 62 -> 64; VRR -1 -> 0/1; unattended restart unchanged; restart after _exit(0) 0 -> 1 waiter')
     return 0
 
 

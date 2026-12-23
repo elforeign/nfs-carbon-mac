@@ -43,7 +43,11 @@ static struct { DaynightSample sample; DaynightRecord record; } carbon_dn_clock;
 static float night = 1;
 static float carbon_daynight_night(void) { return night; }
 static float carbon_dn_float(uint32_t address) { return MF32(address); }
+#define CARBON_INTERIOR_GAIN .061f
+static float carbon_daylight_weight(void) { return 0; }
+static int carbon_window_draw(Cpu *c, void (*original)(Cpu *)) { return 0; }
 static int carbon_tree_draw(Cpu *c, void (*original)(Cpu *)) { return 0; }
+static int carbon_water_mesh_draw(Cpu *c, void (*original)(Cpu *)) { return 0; }
 static int carbon_reflect_draw(Cpu *c, void (*original)(Cpu *)) { return 0; }
 static float carbon_compat_day(void) { return 0; }
 #include "carbon_c3fog.h"

@@ -8,6 +8,7 @@
 extern int diag_on;
 extern void diag_event(const char *, ...);
 extern float carbon_dn_lamps_level(void);
+extern float carbon_daylight_weight(void);
 
 /* 00746A00 calls the gatherer 00746230(list, position) at 00746C3C. The list
  * holds record pointers at +0 and radius fades at +60; kind 2 reaches the car
@@ -71,10 +72,19 @@ void carbon_lamplight_cars(Cpu *c, void (*original)(Cpu *)) {
         shadow = galloc(CARBON_LAMP_CARS_SLOTS*0x60);
         carbon_lamp_cars_white(warm,&warm_y);
     }
+    static const char bridge[] = "el_LHT_BridgeA_YellowLight_";
     unsigned n = c->eax < CARBON_LAMP_CARS_SLOTS ? c->eax : CARBON_LAMP_CARS_SLOTS, changed = 0;
     for (unsigned i=0; i<n; ++i) {
         uint32_t r = M32(list+4*i), s = shadow+0x60*i, rgb;
-        if (!r || !carbon_lamp_cars_street(r)) continue;
+        if (!r) continue;
+        // The canyon bridge has paired yellow fixtures with no "street"
+        // tag. Fade their local contribution only, preserving authored tint.
+        if (M8(r+7) == 1 && M8(r+4) == 2 &&
+            !strncmp((const char *)G+r+0x3e,bridge,sizeof bridge-1)) {
+            MF32(list+0x60+4*i) *= 1 - carbon_daylight_weight();
+            continue;
+        }
+        if (!carbon_lamp_cars_street(r)) continue;
         /* The native harmonics builder consumes the per-car radius fade.
          * Leave the shared record and the other gatherer callers alone. */
         MF32(list+0x60+4*i) *= level;

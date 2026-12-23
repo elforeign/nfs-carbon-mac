@@ -7,9 +7,9 @@
 #include <strings.h>
 
 #include "host.h"
+#include "roots.h"
 #include "settings.h"
 #include "setting_bool.h"
-#include "roots.h"
 #include "game_select.h"
 
 // X360 rows and the files they need (roots.h features). With a roots.txt that lacks them the row is hidden, locked and
@@ -64,7 +64,14 @@ static void x360_gate(Setting *s) {
     value_str(s, v, s->env_text, sizeof s->env_text);
     if (s->env && s->env_text[0]) setenv(s->env, s->env_text, 1);
 }
-const char *const settings_category_names[SET_NCATEGORIES] = {"Picture", "World", "Cars & cutscenes", "Mirror", "Display & performance", "Audio", "Controls", "Gameplay", "Help"};
+const char *const settings_category_names[SET_NCATEGORIES] = {
+#if NFS_GAME == NFS_GAME_MW
+    "Picture", "Display", "Audio", "Controls", "Gameplay",
+    "Effects", "Lighting", "World", "Cars", "Mirror", "Rays", "Capture", "Testing tools", "Help"
+#else
+    "Picture", "World", "Cars & cutscenes", "Mirror", "Display & performance", "Audio", "Controls", "Gameplay", "Help"
+#endif
+};
 static const char *const kOffOn[] = {"Off", "On"};
 
 #define MAX_SETTINGS 256
@@ -294,11 +301,13 @@ static const struct { const char *id, *pc, *x360; } kLook[] = {
     {"graphics.carbon_envcube", "0", "0"},
     {"graphics.carbon_reflect_hdr", "0", "0"},
     {"graphics.daynight", "off", "off"},
+    {"graphics.carbon_water", "off", "off"},       // Port uses the row's On default; PC retail restores native WATER
     {"graphics.daynight_mode", "game", "game"},
     {"graphics.daynight_hour", "12", "12"},
     {"graphics.carbon_rt_sun", "off", "off"},
     {"graphics.carbon_rt_bounce", "off", "off"},
     {"graphics.carbon_path_trace", "off", "off"},
+    {"graphics.carbon_daylight", "off", "off"},
     {"graphics.carbon_lamplight", "off", "off"},
 #else
     {"graphics.postfx", "pc", "x360"},

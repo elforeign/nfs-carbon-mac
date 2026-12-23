@@ -17,6 +17,9 @@ At noon the tunnel fixture gains 9.1324 code values (1x and 4x);
 the ordinary street record control gains 0.
 MW BGRA8 overlap on a 153/255 surface: 255/255 clipped to 246/255.
 MW mask edge, shaded/nearby: 6/89 with the old coverage to 97/96.
+Disjoint tile: the full loop tests 24 lamps, the tiled loop tests 0.
+Carbon tiled vs full loop at 1x and 4x: 0 changed and 0 missing pixels.
+Dropping the first tiled lamp changes and darkens 11,800 pixels at 1x (exit 1).
 """
 from pathlib import Path
 import ast
@@ -52,7 +55,7 @@ static uint8_t guest[0xc00000];
 #define MF32(a) (*(float *)(guest+(a)))
 static id<MTLDevice> mtl;
 static id<MTLCommandBuffer> cmd;
-static int diag_on,gpt_on,lookups;
+static int diag_on,gpt_on,lookups,drop_tile_light;
 static const char *diag_dir="/tmp",*variant="";
 static int proof_due;
 int postfx_look_listed(const char *v){return proof_due;}
@@ -79,7 +82,11 @@ static void end_pass(void){}
 static void ensure_cmd(void){}
 static void msaa_resolve(RenderTex *r){}
 static id<MTLTexture> carbon_ao_receiver(id<MTLTexture> z){return mask;}
-static id<MTLLibrary> pipeline_library_source(NSString *s,const char *label,NSError **error){return [mtl newLibraryWithSource:s options:nil error:error];}
+static id<MTLLibrary> pipeline_library_source(NSString *s,const char *label,NSError **error){
+ if(drop_tile_light)s=[s stringByReplacingOccurrencesOfString:@"uint candidates=tiles[tile.y*c.tile_grid.z+tile.x];"
+    withString:@"uint candidates=tiles[tile.y*c.tile_grid.z+tile.x]&~1u;"];
+ return [mtl newLibraryWithSource:s options:nil error:error];
+}
 static id<MTLRenderPipelineState> pipeline_build(MTLRenderPipelineDescriptor *d,const char *label,NSError **error){
  NSError *e=nil;id<MTLRenderPipelineState> p=[mtl newRenderPipelineStateWithDescriptor:d error:&e];
  if(!p){fprintf(stderr,"pipeline: %s\n",e.localizedDescription.UTF8String);exit(1);}return p;
@@ -127,6 +134,7 @@ static void frame_digest(unsigned samples){
 }
 int main(int argc,char **argv){@autoreleasepool{
  if(argc>1)diag_dir=argv[1];
+ drop_tile_light=argc>2 && !strcmp(argv[2],"--drop-tile-light");
  mtl=MTLCreateSystemDefaultDevice();if(!mtl)return 3;
  id<MTLCommandQueue> queue=[mtl newCommandQueue];
  setenv("NFS_CARBON_LAMPLIGHT","off",1);carbon_lamplight_init();CHECK(!carbon_lamplight_on);carbon_lamplight_apply();CHECK(!lookups&&!lamp_pool_library[0]&&!lamp_pool_library[1]&&!lamp_pool_library[2]&&!carbon_lamps);
@@ -140,6 +148,16 @@ int main(int argc,char **argv){@autoreleasepool{
  setenv("NFS_CARBON_LAMP_WARM","on",1);carbon_lamplight_init();CHECK(!carbon_lamplight_warm);unsetenv("NFS_CARBON_LAMP_WARM");
  lamp_level=0;carbon_lamplight_apply();CHECK(!lookups);lamp_level=1;
  mask=texture(MTLPixelFormatR8Unorm,1);unsigned char coverage[256*128];memset(coverage,255,sizeof coverage);[mask replaceRegion:MTLRegionMake2D(0,0,256,128) mipmapLevel:0 withBytes:coverage bytesPerRow:256];
+ LampPoolParams grid={.proj={3,1,1,10000}};
+ uint32_t viewport[4]={7,9,256,128},tiles[CARBON_LAMP_MAX_TILES];
+ for(unsigned j=0;j<LAMP_POOL_CAPACITY;++j){
+  grid.lamps[j].position[2]=16;grid.lamps[j].position[3]=.25;
+ }
+ CHECK(carbon_lamplight_tiles(&grid,viewport,LAMP_POOL_CAPACITY,tiles)==8);
+ CHECK(grid.tile_grid[0]==7 && grid.tile_grid[1]==9 && grid.tile_grid[2]==4);
+ unsigned disjoint=__builtin_popcount(tiles[0]);
+ printf("Carbon disjoint tile candidates=%u/24\n",disjoint);CHECK(disjoint==0);
+ CHECK(tiles[1]==0xffffff && tiles[2]==0xffffff && tiles[5]==0xffffff && tiles[6]==0xffffff);
  for(unsigned samples=1;samples<=4;samples*=4){
   if(![mtl supportsTextureSampleCount:samples])continue;
   world.tex=texture(MTLPixelFormatRGBA8Unorm,1);world.ms=samples>1?texture(MTLPixelFormatRGBA8Unorm,samples):nil;depth.tex=texture(MTLPixelFormatDepth32Float,1);
@@ -149,7 +167,20 @@ int main(int argc,char **argv){@autoreleasepool{
    carbon_lamplight_on=1;carbon_lamplight_shift=shifted;cmd=[queue commandBuffer];clear_targets();carbon_lamplight_apply();read_pixels();
    measured[shifted]=(luma(128)-base[0])-(luma(208)-base[1]);
    CHECK(pixels[4*(64*256+128)+3]==94);
-   if(!shifted)frame_digest(samples);
+   if(!shifted){
+    frame_digest(samples);
+    unsigned char tiled_pixels[sizeof pixels];memcpy(tiled_pixels,pixels,sizeof pixels);
+    diag_on=1;setenv("BOOT_DIAG_LAMPLIGHT_TILES","reference",1);carbon_lamplight_init();
+    cmd=[queue commandBuffer];clear_targets();carbon_lamplight_apply();read_pixels();
+    unsigned changed=0,missing=0;
+    for(unsigned at=0;at<sizeof pixels;at+=4){
+     changed+=memcmp(pixels+at,tiled_pixels+at,4)!=0;
+     missing+=pixels[at]>tiled_pixels[at] || pixels[at+1]>tiled_pixels[at+1] || pixels[at+2]>tiled_pixels[at+2];
+    }
+    printf("Carbon samples=%u tiles changed=%u missing=%u\n",samples,changed,missing);
+    CHECK(!missing && !changed);
+    diag_on=0;unsetenv("BOOT_DIAG_LAMPLIGHT_TILES");carbon_lamplight_init();
+   }
   }
   printf("samples=%u local_gain=%.6f shifted_control=%.6f\n",samples,measured[0],measured[1]);CHECK(measured[0]>=8);CHECK(measured[1]<2);
   carbon_lamplight_warm=1;carbon_lamps_signature=0;
@@ -333,7 +364,10 @@ int main(int argc, char **argv) { @autoreleasepool {
 }}
 '''
     old = shared.replace(',float4 scene [[color(0)]]','').replace('return scene;"', 'return float4(0);"')
-    fetch = r'"return lamp_pool_colour(scene,lux,cover,c);}\n"'
+    # The old blend control has no destination colour for the traffic contribution.
+    old = old.replace('scene=traffic_colour(scene,p,c,traffic_contact(ground,i.uv,c),walls);', '(void)0;')
+    old = old.replace('if(c.tunnel.w>0)fill=tunnel_light(scene.rgb,p,n,c,tint);', '')
+    fetch = r'"return lamp_pool_colour(scene,lux,cover,c,tint)+float4(fill*cover,0);}\n"'
     multiply = ('"float knee=c.k.tune.z;float light=knee*(1-exp(-lux/knee))*c.k.tune.y;"\n'
                 r'"return float4(c.lamps[0].rgb.xyz*(light*cover),0);}\n"')
     assert old.count(fetch) == 1
@@ -364,18 +398,23 @@ def main():
     if not (ROOT / 'recomp/out/carbon-base/image.json').is_file():
         print('SKIP private lamplight: private image absent')
         return 3
-    feature = json.loads((PRIVATE / 'features/lamplight.json').read_text())
+    feature = json.loads((ROOT / 'recomp/private_runtime/features/lamplight.json').read_text())
     assert feature['staged_sources']['carbon_lamplight.h'] == 'carbon_lamplight.h'
     post = (ROOT / 'runtime/render_post.m').read_text()
     production = (PRIVATE / 'carbon_lamplight.h').read_text()
+    assert hashlib.sha256(production.encode()).hexdigest() == feature['bindings']['carbon_lamplight.h']['sha256']
     shared = (ROOT / 'runtime/lamp_pools.h').read_text()
     shader_source = shared[shared.index('static const char *lamp_pool_shader ='):]
-    carbon = shader_source.split('\n#else\n', 1)[0] + ';\n'
+    carbon = shader_source.split('\n#else\n"#if GB_MODE', 1)[0] + ';\n'
     carbon = re.sub(r'#if defined\(NFS_GAME\) && NFS_GAME == NFS_GAME_MW\n.*?\n#endif\n', '', carbon, flags=re.S)
-    assert hashlib.sha256(shader(carbon, 'lamp_pool_shader').encode()).hexdigest() == '4ced1b77fe7037d77364e4e7335ac3148999929c0ba67d5ce3a46da06d867a32'
+    reference = re.sub(r'\n#if LAMP_TILES\n.*?(?:\n#else\n(.*?))?\n#endif\n', lambda m: (m[1] or '').rstrip(), shader(carbon, 'lamp_pool_shader'), flags=re.S)
+    reference = reference.replace('buffer(0)]]){\n', 'buffer(0)]]){')
+    assert hashlib.sha256(reference.encode()).hexdigest() == '4ced1b77fe7037d77364e4e7335ac3148999929c0ba67d5ce3a46da06d867a32'
     assert hashlib.sha256(shader(shared, 'lamp_pool_vertex').encode()).hexdigest() == '88c51bc22f3ad91392ff238e40b26a6e7b66b226c487983725cc657c44c19462'
     original_multiply = 'float4(scene.rgb*(1+c.lamps[0].rgb.xyz*(light*cover)),scene.a)'
-    assert original_multiply in shared
+    # With the tunnel fade at zero, both paths still use the original white.
+    assert shared.count('float3 tint=c.tunnel.w>0?c.tunnel.xyz:c.lamps[0].rgb.xyz') == 2
+    assert original_multiply in shared.replace('tint*(light*cover)', 'c.lamps[0].rgb.xyz*(light*cover)')
     assert hashlib.sha256(original_multiply.encode()).hexdigest() == '574d57b4a12dd88159f1a5314a87ad0694d5bac32aaa2d4413dd5d258559f36b'
     production = production.replace('#include "lamp_pools.h"', shared)
     shaders = 'static const char *contact=' + json.dumps(shader(post, 'ssao_legacy_src')) + ';\n'
@@ -393,6 +432,12 @@ def main():
         if run.returncode == 3:
             return 3
         assert run.returncode == 0, run.stderr[-3000:]
+        missing = subprocess.run([str(path / 'fixture'), str(path), '--drop-tile-light'],
+                                 capture_output=True, text=True, timeout=90)
+        assert missing.returncode == 1 and '!missing && !changed' in missing.stderr, missing.stderr
+        missing_line = re.search(r'^Carbon samples=1 tiles changed=[1-9]\d* missing=[1-9]\d*$', missing.stdout, re.M)
+        assert missing_line, missing.stdout
+        print('BROKEN tile light dropped (rejected):', missing_line[0])
         measured = mw_pool_fixture(path, shaders, shared)
         print(measured, end='')
         broken = production.replace('lighting_colour_adapt(lamp.rgb);', '/* missing adaptation */')
@@ -424,7 +469,8 @@ def main():
         cut_run = subprocess.run([str(path / 'cut'), str(path)], capture_output=True, text=True, timeout=90)
         assert cut_run.returncode == 1 and 'faint>=' in cut_run.stderr, (cut_run.stdout, cut_run.stderr)
         print('BROKEN binary receiver cut (rejected):', [l for l in cut_run.stdout.splitlines() if 'faint' in l][-1])
-        proof.write_text(run.stdout + run.stderr + '\n' + measured + '\nBROKEN\n' + control.stdout + control.stderr)
+        proof.write_text(run.stdout + run.stderr + '\n' + measured + '\nBROKEN\n' +
+                         missing.stdout + missing.stderr + control.stdout + control.stderr)
         return 0
 
 

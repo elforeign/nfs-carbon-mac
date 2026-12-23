@@ -343,7 +343,7 @@ def main():
     warm_end=render.index('            int dup = 0;',warm_start)
     warm='static uint64_t warm_key(uint32_t *t,uint32_t n,const SmOptions *requested,uint32_t variant) {\nSmOptions opt=*requested;\n'+render[warm_start:warm_end]+'return key;\n}\n'
     prewarm=(HERE/'private_runtime/game_pipeline_prewarm.h').read_text()
-    mapping=prewarm[prewarm.index('            extern uint64_t carbon_coat_recipe_key'):prewarm.index('            NSData *key=')]
+    mapping=prewarm[prewarm.index('            extern uint64_t carbon_coat_recipe_key'):prewarm.index('            prewarm_resolved_recipe(')]
     lookup+=warm+'struct Recipe { uint64_t vertex,fragment; };\nstatic Recipe live_recipe(Recipe r) {\n'+mapping+'return r;\n}\n'
     catalogue=(HERE/'private_runtime/game_shader_catalogue.h').read_text()
     from private_render import body

@@ -259,9 +259,9 @@ int main(void) {
         double h=i*.01;
         DaynightSample s; daynight_sample(h,3.28f,.5f,&s);
         float got=daynight_sky_factor(s.phase,s.light[2],.5f);
-        double x=h<12 ? (h-5)/2 : (h-17)/2;
+        double x=(fabs(h-12)-5)/2.25;
         if(x<0)x=0; if(x>1)x=1;
-        double n=h<12 ? 1-x*x*(3-2*x) : x*x*(3-2*x);
+        double n=x*x*(3-2*x);
         close_value(got,n);
     }
     assert(daynight_sky_texture(0xbc6f56d9));
@@ -414,8 +414,10 @@ static const char *vertex_ray =
 "vertex SmPSStageIn dn_vertex(uint i [[vertex_id]]) { SmPSStageIn o; o.pos=float4(i==1?3.0f:-1.0f,i==2?3.0f:-1.0f,0,1); o.texcoord0=float2(.5f); o.texcoord4=float4(30.0f,50.0f,40.0f,.25f); return o; }\n";
 // Independent reference: the decoded pixel program's arithmetic, constant by
 // constant, on the reconstructed dome. px is one RGBA texel for both reads.
-static void night_reference(const float *px, const float *k, float weather, double out[3]) {
+static void night_reference(const float *px, const float *k, float weather, double out[3], double dusk[3]) {
     double v[3]={30,50,40}, l=sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); for(int i=0;i<3;i++) v[i]/=l;
+    v[2]+=1e-4;
+    l=sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); for(int i=0;i<3;i++) v[i]/=l;
     double R=12926.33, s=1/sqrt((v[0]*v[0]+v[1]*v[1])/(R*R)+v[2]*v[2]/(7000.0*7000.0)), P[3], D[3], dist=0;
     for(int i=0;i<3;i++) { P[i]=v[i]*s; D[i]=k[4+i]-P[i]; dist+=D[i]*D[i]; }
     dist=sqrt(dist); double cosine=0; for(int i=0;i<3;i++) { D[i]/=dist; cosine+=v[i]*D[i]; }
@@ -438,6 +440,10 @@ static void night_reference(const float *px, const float *k, float weather, doub
     for(int i=0;i<3;i++) out[i]=((1-P[2]*0.000142857)*k[1+i]+lunar*tint[i])*(1-a)+(rim+body)*k[2]*12.5;
     double peak=fmax(out[0],fmax(out[1],out[2]));
     if(peak>.7) { double mapped=.95-.25*exp((.7-peak)/.25); for(int i=0;i<3;i++) out[i]*=mapped/peak; }
+    double t=(v[2]-.18)/.60; t=t*t*(3-2*t);
+    double low[3]={1.25,.48,.15}, high[3]={.10,.24,.56};
+    // Only the middle fixture (n=.5) has twilight, at half strength.
+    for(int i=0;i<3;i++) dusk[i]=((1-t)*low[i]+t*high[i])*(1-.6*a)*.5;
 }
 // The renderer records only supported encoder messages on the game thread.
 // In particular this object deliberately has no device getter.
@@ -508,7 +514,7 @@ int main(void) { @autoreleasepool {
             float intensity[4]={1,.8f,weather==0?.01f:weather==1?.25f:.8f,0};
             float n=j*.5f, k[8]={n,.02f,.04f,.08f,20000,60000,45000,1.125f};
             if(fixture) { float norm=sqrtf(30*30+50*50+40*40); k[4]=83666*30/norm; k[5]=83666*50/norm; k[6]=83666*40/norm; k[7]=fixture==1?3.2f:30.0f; }
-            double ref[3]; night_reference(px,k,intensity[2],ref);
+            double ref[3], dusk[3]; night_reference(px,k,intensity[2],ref,dusk);
             MTLRenderPassDescriptor *rp=[MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture=out;
             rp.colorAttachments[0].loadAction=MTLLoadActionClear;
@@ -527,6 +533,7 @@ int main(void) { @autoreleasepool {
             if(j==0) assert(memcmp(got,day,sizeof day)==0);
             for(int c=0;c<4;c++) {
                 float expected=pass==1 ? (c==3?1:day[c]+n*((float)ref[c]-day[c])) : (c==3?1-n:day[c]);
+                if(pass==1 && j==1 && c<3) expected+=dusk[c];
                 float err=fabsf(expected-got[c]); checks++; if(err>max_error)max_error=err;
                 if(!(err<1e-4f)) { fprintf(stderr,"FAIL GPU pass=%d n=%.1f channel=%d got=%.8f expected=%.8f error=%.8f\n",pass,n,c,got[c],expected,err); return 1; }
             }
@@ -744,6 +751,47 @@ def run_moon():
         assert delta <= 2, f'overcast colour delta {delta} exceeds 2/255'
         proof.append(f'PASS moon overcast: max colour delta {delta:.9f}/255 (420000 pixels, limit 2)')
         print(proof[-1])
+    return proof
+
+
+# SHA-256 of passes 1-3 of the harness translation as patched without the dusk grade.
+NO_DUSK_SHA256 = '03fd59e5067658129208305fa489424dd04e4d9e389adc5a9629ae914a14086f'
+
+DUSK_MAIN = r'''
+int main(void) {
+    for(int pass=1;pass<=3;pass++) {
+        char *patched=daynight_sky_patch(source,pass); assert(patched);
+        fputs(patched,stdout); free(patched);
+    }
+    return 0;
+}
+'''
+
+
+def run_dusk_switch():
+    source = (RUNTIME / 'daynight_sky.c').read_text()
+    proof = []
+    with tempfile.TemporaryDirectory(prefix='daynight-dusk-') as temp:
+        temp = Path(temp)
+        harness = temp / 'dusk.m'
+        harness.write_text(GPU_HARNESS[:GPU_HARNESS.index('int main(void)')] + DUSK_MAIN)
+        for label, code, value in [('dusk-on', source, None), ('dusk-off', source, 'off'),
+                ('switch-ignored', source.replace('getenv("NFS_DUSK_LOOK")', 'getenv("NFS_DUSK_IGNORED")'), 'off')]:
+            test_source = temp / 'sky.c'
+            test_source.write_text(code)
+            exe = temp / label
+            subprocess.run(['clang', '-fobjc-arc', '-DNFS_PUBLIC=1', f'-DSKY_SOURCE="{test_source}"',
+                '-I', str(RUNTIME), '-I', str(ROOT / 'recomp'), str(harness), str(RUNTIME / 'daynight.c'),
+                '-framework', 'Metal', '-framework', 'Foundation', '-o', str(exe)],
+                check=True, capture_output=True, text=True)
+            env = {k: v for k, v in os.environ.items() if k not in ('NFS_DUSK_LOOK', 'NFS_WORLD_LIGHTING')}
+            if value:
+                env['NFS_DUSK_LOOK'] = value
+            text = subprocess.run([exe], capture_output=True, env=env, check=True).stdout
+            same = hashlib.sha256(text).hexdigest() == NO_DUSK_SHA256
+            assert same == (label == 'dusk-off'), f'{label}: patched text {hashlib.sha256(text).hexdigest()}'
+            proof.append(f'PASS {label}: sky text {"equals" if same else "differs from"} the text without dusk')
+            print(proof[-1])
     return proof
 
 
@@ -992,7 +1040,7 @@ if __name__ == '__main__':
     elif len(sys.argv) == 4 and sys.argv[1] == '--check-game-log':
         check_game_log(sys.argv[2], float(sys.argv[3]))
     else:
-        proof = run_math() + run_gpu() + run_density() + run_moon() + run_fog()
+        proof = run_dusk_switch() + run_math() + run_gpu() + run_density() + run_moon() + run_fog()
         output = ROOT / '.metal-cache/daynight-sky-proof.txt'
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text('\n'.join(proof) + '\n')

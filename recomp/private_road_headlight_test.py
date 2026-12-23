@@ -213,6 +213,7 @@ static uint32_t stack;
 static int tagged;
 #define CARBON_WORLDREFLECT 0
 static float carbon_compat_day(void) { return 0; }
+static float carbon_daylight_weight(void) { return 0; }
 static struct { int ready, blended; struct {float night;} sample; float weight; DaynightRecord record; } carbon_dn_clock = {.weight=1};
 static int carbon_dn_on(void) { const char *s=getenv("NFS_DAYNIGHT"); return s && !strcmp(s,"on"); }
 static float carbon_dn_float(uint32_t a) { float f; memcpy(&f,G+a,4); return f; }

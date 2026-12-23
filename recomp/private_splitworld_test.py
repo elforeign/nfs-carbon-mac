@@ -485,7 +485,7 @@ def main():
     # The trusted offline tool supplies GPU access, but intentionally strips
     # launcher environment switches. Ask the existing production viewport/clear
     # fixture explicitly for its direct/replay, 1x/4x readback matrix here.
-    if os.environ.get('NFS_GPU_SANDBOX') == '1':
+    if os.environ.get('CODEX_GPU_CHECK') == '1' or os.environ.get('NFS_GPU_SANDBOX') == '1':
         gpu = subprocess.run([sys.executable, '-I', str(ROOT/'runtime/rectangle_clear_test.py')],
                              env={**os.environ, 'CODEX_GPU_CHECK': '1'}, capture_output=True, text=True)
         assert gpu.returncode == 0, (gpu.stdout+gpu.stderr)[-3000:]

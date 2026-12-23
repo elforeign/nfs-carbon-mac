@@ -157,13 +157,25 @@ def main(effects=HERE/'out/carbon/effects'):
     code += 'static struct {DaynightRecord record;} carbon_dn_clock;\n'
     code += 'static int carbon_reflect_draw(Cpu*c,void(*original)(Cpu*)){return 0;}\n'
     code += 'static int carbon_tree_draw(Cpu*c,void(*original)(Cpu*)){return 0;}\n'
+    code += 'static int carbon_water_mesh_draw(Cpu*c,void(*original)(Cpu*)){return 0;}\n'
     code += 'static float day;static float carbon_compat_day(void){return day;}\n'
+    code += 'static int carbon_daylight_enabled(void){return day>0;}\n'
+    code += 'static float carbon_daylight_weight(void){return day;}\n'
+    code += source[source.index('#define CARBON_INTERIOR_GAIN'):source.index('void carbon_facade_draw(')]
     code += 'void carbon_facade_draw(Cpu*c,void(*original)(Cpu*))'+body(source,'carbon_facade_draw')
     code += r'''
 uint8_t *G;static unsigned uploads,calls;static float vc[4],pc[4];
-uint32_t call_guest(Cpu*c,uint32_t f,int n,const uint32_t*a){if(n!=4||a[3]!=1)abort();
+static float world[8], captured[8];
+uint32_t call_guest(Cpu*c,uint32_t f,int n,const uint32_t*a){
+ if(n==4 && a[1]==241 && a[3]==2){
+    if(f==95)memcpy(G+a[2],world,32);
+    else if(f==94)memcpy(world,G+a[2],32);
+    else abort();
+    ++uploads;return c->eax=0;
+ }
+ if(n!=4||a[3]!=1)abort();
  if(f==94&&a[1]==243)memcpy(vc,G+a[2],16);else if(f==109&&a[1]==31)memcpy(pc,G+a[2],16);else abort();++uploads;return 0;}
-static void native(Cpu*c){++calls;c->eax=42;c->esp+=20;}
+static void native(Cpu*c){memcpy(captured,world,32);++calls;c->eax=42;c->esp+=20;}
 int main(){carbon_dn_clock.record.ambient[0]=.220097f;carbon_dn_clock.record.ambient[1]=.236764f;carbon_dn_clock.record.ambient[2]=.263431f;carbon_dn_clock.record.ambient[3]=4;G=calloc(1,1<<26);M32(0xab0abc)=0x1000;M32(0x1000)=0x2000;M32(0x2000+94*4)=94;M32(0x2000+109*4)=109;
  const float days[3]={0,1,.5f};
  for(int mode=0;mode<3;++mode){day=days[mode];
@@ -174,11 +186,34 @@ int main(){carbon_dn_clock.record.ambient[0]=.220097f;carbon_dn_clock.record.amb
  Cpu other={0};other.esp=0x8000;other.ecx=0x222;M32(other.esp+16)=0x3000;M32(0x4030)=0;carbon_facade_draw(&other,native);
  if(uploads!=12||calls!=7)return 1;
  other.esp=0x8000;M32(0x4030)=0x50019;M32(0x226)=1;carbon_facade_draw(&other,native);
- if(uploads!=12||calls!=8)return 1;puts("FACADE DRAW weights tagged=day 0/1/.5, native=0; ABI preserved");return 0;}
+ if(uploads!=12||calls!=8)return 1;
+ M32(0x2000+95*4)=95;M32(0x3004)=0x5000;
+ const float saved[]={.55f,.49f,.47f,0,.23f,.24f,.30f,1};
+ memcpy(world,saved,32);
+ const unsigned keys[]={0x2e116747,0xaa9f304d,0xb9597d42,0xb9598183,0xb95985c4,
+                        0x1afb43f0,0x6a05d5e8,0x730e0405,0x12345678};
+ for(int mode=0;mode<3;++mode)for(int i=0;i<9;++i){
+    day=days[mode];M32(0x500c)=keys[i];M32(0x4030)=M32(0x226)=0;
+    other.esp=0x8000;unsigned before=calls;
+    carbon_facade_draw(&other,native);
+    if(calls!=before+1||other.eax!=42||other.esp!=0x8014||memcmp(world,saved,32))return 1;
+    for(int j=0;j<8;++j){
+       float scale=(i<8 && j%4<3)?1-day*.939f:1;
+       if(fabsf(captured[j]-saved[j]*scale)>1.e-6f)return 1;
+    }
+    M32(0x4030)=M32(0x226)=25;other.esp=0x8000;
+    carbon_facade_draw(&other,native);
+    if(pc[0]!=0||vc[3]!=(i==0?day:0)||(i==0 && day>0 && fabsf(vc[0]-.122f)>1e-6f))return 1;
+ }
+ puts("Windows 8 textures and marker control, 3 weights, native glass reflection and restore pass");
+ puts("FACADE DRAW weights tagged=day 0/1/.5, native=0; ABI preserved");return 0;}
 '''
     path = out/'draw.c'
     binary = out/'draw'
-    for label, selected in [('good',code),('missing-brightness',code.replace('2 * record->ambient[k]', 'record->ambient[k]')),
+    for label, selected in [('good',code),
+                            ('lit-windows',code.replace('1-day*(1-CARBON_INTERIOR_GAIN)', '1')),
+                            ('lit-glass',code.replace('vertex[3]=carbon_daylight_weight()', 'vertex[3]=0')),
+                            ('missing-brightness',code.replace('2 * record->ambient[k]', 'record->ambient[k]')),
                             ('always-on',code.replace('? carbon_compat_day() : 0;','? 1 : 0;'))]:
         assert label=='good' or selected!=code
         path.write_text(selected)

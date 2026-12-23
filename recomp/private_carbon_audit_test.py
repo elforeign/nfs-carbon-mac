@@ -182,6 +182,7 @@ DAYLIGHT = r'''
 #include <string.h>
 uint8_t *G;
 int diag_on;
+int postfx_look_variant(const char *name) { (void)name; return 0; }
 uint64_t host_ticks(void) { return 0; }
 uint64_t diag_current_frame(void) { return 0; }
 void diag_event(const char *fmt, ...) { (void)fmt; }

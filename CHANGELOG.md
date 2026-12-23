@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.2
+
+- **New profile:** the name box comes filled in, and the name pad can be reopened after closing it (pad A or Square; B backs out).
+- **Palmont water:** new water with sky reflections, sun glints and small waves, On by default. Switch it off in F10 > Picture > Palmont water.
+- **Daylight in Palmont:** with the day and night clock on, the day now looks like day instead of a bright night. The night is unchanged. Switch it off in F10 > Picture > Palmont daylight.
+- **Combined world (Setup's World choice):** the opening chase now plays at night to match the cinematic after it, and Palmont has fewer stalls.
+- **Street lamps:** lighter on the graphics card.
+- **F10 menu buttons:** on a PlayStation pad, Triangle now goes back and Circle resets a setting to its default (the two are swapped). Xbox pads work as before.
+- **F10 menu size:** the menu now grows with a large window.
+- **Live streaming:** a short stall in the video encoder no longer stops the stream.
+- **TV surround sound:** if surround fails to start, for example on a TV that has just woken, the game now tries it again a few times instead of staying in stereo.
+
 ## 1.8.1
 
 - **Car paint by day:** fixed bright red flashes on the car under street lamps that are switched off.
