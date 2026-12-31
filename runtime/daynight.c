@@ -117,7 +117,7 @@ void daynight_mix(DaynightRecord *day, const DaynightRecord *night, float n) {
 static int enabled, fixed, cars_enabled, directional_fills;
 static double fixed_hour;
 // Car rig scale from the last blend: sun light 0 by the sun's, fills 1-2 by the sky's luminance change.
-static struct { float sun, sky; int ready; } car_light = {1, 1, 0};
+static struct { float sun, sky, hue[3]; int ready; } car_light = {1, 1, {1, 1, 1}, 0}; // hue: the hour's ambient light, luminance 1
 // Rain streak level from the last blend: the luminance change of sky + sun together (1 at the authored record).
 static float rain_level = 1;
 static DaynightClockDriver clock_driver;
@@ -275,6 +275,7 @@ void daynight_lighting_sample(uint32_t world, float phase) {
     lighting_refresh = 0;
 }
 
+static float rgb_luma(const float *v) { return 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2]; }
 // Rec. 709 luminance ratio; noon (unchanged block) gives exactly 1, a dark source keeps the rig.
 static float luma_ratio(const float *after, const float *before, float after_scale, float before_scale) {
     float a = (0.2126f * after[0] + 0.7152f * after[1] + 0.0722f * after[2]) * after_scale;
@@ -375,6 +376,8 @@ void f_00769580(Cpu *c) {
         }
         car_light.sun = luma_ratio(lit.diffuse, day.diffuse, 1, 1);
         car_light.sky = luma_ratio(lit.ambient, day.ambient, lit.ambient[3], day.ambient[3]);
+        float y = rgb_luma(after.ambient);
+        for (int i = 0; i < 3; ++i) car_light.hue[i] = y > 0 ? after.ambient[i] / y : 1;
         car_light.ready = 1;
     }
     if (diag_on) {
@@ -412,7 +415,8 @@ void f_00769580(Cpu *c) {
 }
 
 // elSetupLights (cdecl: light context, rig, ...): the in-game car rig takes the hour's light strength;
-// its key and two sky fills retain their shipped hues. Context +0x10/+0x20/+0x30: light 0-2 RGB.
+// its key keeps its shipped hue. The two sky fills are blue, which the sun balances by day. At the horizon they are
+// the only light on faces turned from the sky's glow, so they take the hue of the light the road gets. Context +0x10/+0x20/+0x30: light 0-2 RGB.
 void f_00502130_orig(Cpu *c);
 static void rig_by_hour(Cpu *c) {
     if (!cars_enabled) { f_00502130_orig(c); return; }
@@ -446,12 +450,14 @@ static void rig_by_hour(Cpu *c) {
     for (int light = 0; light < 3; ++light) {
         float f = light ? car_light.sky * gain : car_light.sun;
         int d65 = lighting_mode_d65();
-        if (f == 1 && !d65) continue;
+        float own = light && !(diag_on && postfx_look_variant("fillblue")) ? directional : 1;
+        if (f == 1 && !d65 && own == 1) continue;
         float rgb[3];
         uint32_t a = context + 0x10 + 0x10 * light;
         memcpy(rgb, G + a, sizeof rgb);
         if (d65) lighting_colour_d65(rgb);
-        for (int i = 0; i < 3; ++i) write_float(a + 4 * i, rgb[i] * f);
+        float y = rgb_luma(rgb);
+        for (int i = 0; i < 3; ++i) write_float(a + 4 * i, mix(car_light.hue[i] * y, rgb[i], own) * f);
     }
 }
 __attribute__((noinline)) static void setup_local_light(Cpu *c) {

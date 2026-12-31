@@ -14,6 +14,7 @@
 // share is declared in render_internal.h. This file keeps the draw, pipeline, sampler and texture core.
 #include "post_cuts.h"
 #include "sign_diag.h"
+#include "old_kit.h"
 #include "render_internal.h"
 #include "rt_path.h"
 #include "hdr_output.h"
@@ -792,6 +793,12 @@ id<MTLTexture> surface_target(uint32_t s, NSUInteger *level, NSUInteger *slice) 
 }
 
 // ---------------- setup ----------------
+int render_target_is_cube(void);
+int render_target_is_cube(void) {   // the car reflection capture (daynight_sky.c)
+    NSUInteger level, slice;
+    id<MTLTexture> t = dev.rt[0] ? surface_target(dev.rt[0], &level, &slice) : nil;
+    return t && t.textureType == MTLTextureTypeCube;
+}
 int user32_graphics_progress(uint32_t hwnd, int ready, int total);
 uint64_t report_start_tick(void);
 
@@ -2536,7 +2543,7 @@ static void compile_metal(ShaderCompile job, NSString *primary_source) {
         NSError *err = job.bounce_rejected ? [NSError errorWithDomain:@"Diffuse probe shader" code:1
             userInfo:@{NSLocalizedDescriptionKey:@"unsupported diffuse probe shader signature"}] : nil;
         MTLCompileOptions *co = [MTLCompileOptions new];
-        co.mathMode = MTLMathModeRelaxed;
+        shader_relaxed_math(co);
         id<MTLLibrary> lib = nil;
         if (rep) {
             lib = shader_library(primary_source ?: shader_primary_source(job), co, &err, e->key);

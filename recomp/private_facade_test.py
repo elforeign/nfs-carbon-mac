@@ -7,6 +7,8 @@ uploads the shared day weight (0 with the clock absent or at night: native
 result); native glass uploads 0. The always-on draw mutant uploads 1 and fails;
 half weight is the mean of native and source RGB, the unblended mutant fails.
 H/R/fog/alpha are retained; GPU kernels compare original/modified native RGB.
+Road sign cvDiffuseRange RGB at noon is 0. Bypassing the draw leaves 7
+and fails. The native alpha is 2 at all three weights.
 Private assets absent: exit 3. No game launch.
 """
 from pathlib import Path
@@ -165,8 +167,16 @@ def main(effects=HERE/'out/carbon/effects'):
     code += 'void carbon_facade_draw(Cpu*c,void(*original)(Cpu*))'+body(source,'carbon_facade_draw')
     code += r'''
 uint8_t *G;static unsigned uploads,calls;static float vc[4],pc[4];
-static float world[8], captured[8];
+static float world[8], captured[8], range[4], bound[4], face[4];
+static int changes;
 uint32_t call_guest(Cpu*c,uint32_t f,int n,const uint32_t*a){
+ if(n==3 && a[0]==0x6000 && a[1]==0x6120){
+    if(f==35)memcpy(G+a[2],range,16);
+    else if(f==34){memcpy(range,G+a[2],16);++changes;}
+    else abort();
+    return 0;
+ }
+ if(n==1 && f==65 && a[0]==0x6000){memcpy(bound,range,16);return 0;}
  if(n==4 && a[1]==241 && a[3]==2){
     if(f==95)memcpy(G+a[2],world,32);
     else if(f==94)memcpy(world,G+a[2],32);
@@ -175,7 +185,8 @@ uint32_t call_guest(Cpu*c,uint32_t f,int n,const uint32_t*a){
  }
  if(n!=4||a[3]!=1)abort();
  if(f==94&&a[1]==243)memcpy(vc,G+a[2],16);else if(f==109&&a[1]==31)memcpy(pc,G+a[2],16);else abort();++uploads;return 0;}
-static void native(Cpu*c){memcpy(captured,world,32);++calls;c->eax=42;c->esp+=20;}
+static void native(Cpu*c){memcpy(captured,world,32);memcpy(face,range,16);memcpy(bound,range,16);
+ memset(G+c->esp-32,0,32);++calls;c->eax=42;c->esp+=20;}
 int main(){carbon_dn_clock.record.ambient[0]=.220097f;carbon_dn_clock.record.ambient[1]=.236764f;carbon_dn_clock.record.ambient[2]=.263431f;carbon_dn_clock.record.ambient[3]=4;G=calloc(1,1<<26);M32(0xab0abc)=0x1000;M32(0x1000)=0x2000;M32(0x2000+94*4)=94;M32(0x2000+109*4)=109;
  const float days[3]={0,1,.5f};
  for(int mode=0;mode<3;++mode){day=days[mode];
@@ -205,12 +216,33 @@ int main(){carbon_dn_clock.record.ambient[0]=.220097f;carbon_dn_clock.record.amb
     carbon_facade_draw(&other,native);
     if(pc[0]!=0||vc[3]!=(i==0?day:0)||(i==0 && day>0 && fabsf(vc[0]-.122f)>1e-6f))return 1;
  }
+ M32(0x222+0x44)=0x6000;M32(0x6000)=0x6200;M32(0x222+0x70+0x2e*40)=0x6120;
+ M32(0x6200+0x88)=34;M32(0x6200+0x8c)=35;M32(0x6200+0x104)=65;
+ for(int mode=0;mode<3;++mode)for(int i=0;i<6;++i){
+    int sign=i==0||i==5;
+    day=days[mode];M32(0x226)=M32(0x4030)=i==2?0:i==5?5:4;
+    const char*name=i==1?"RX8_INTERIOR":i==5?"SGN_SIGNBACKSIDE_02_D":"SGN_R_SPEEDLIMIT35_01_D";
+    M8(0x5000+88)=strlen(name);strcpy((char*)G+0x5000+89,name);
+    if(i==4)M8(0x5000+88)=0;
+    float saved_range[]={7,7,i==3?6:7,2};
+    memcpy(range,saved_range,16);changes=0;unsigned before=calls;
+    other.esp=0x8000;carbon_facade_draw(&other,native);
+    if(calls!=before+1||other.eax!=42||other.esp!=0x8014||
+       memcmp(range,saved_range,16)||memcmp(bound,saved_range,16))return 1;
+    for(int k=0;k<4;++k){
+       float want=saved_range[k]*((sign && k<3)?1-day:1);
+       if(face[k]!=want){printf("sign day=%g got=%g want=%g\n",day,face[k],want);return 1;}
+    }
+    if(changes!=(sign && day>0?2:0))return 1;
+ }
+ puts("Signs noon range 0, twilight 3.5, midnight 7, alpha 2 and shared effect restored");
  puts("Windows 8 textures and marker control, 3 weights, native glass reflection and restore pass");
  puts("FACADE DRAW weights tagged=day 0/1/.5, native=0; ABI preserved");return 0;}
 '''
     path = out/'draw.c'
     binary = out/'draw'
     for label, selected in [('good',code),
+                            ('lit-signs',code.replace('if (carbon_sign_draw(c,original)) return;', '')),
                             ('lit-windows',code.replace('1-day*(1-CARBON_INTERIOR_GAIN)', '1')),
                             ('lit-glass',code.replace('vertex[3]=carbon_daylight_weight()', 'vertex[3]=0')),
                             ('missing-brightness',code.replace('2 * record->ambient[k]', 'record->ambient[k]')),

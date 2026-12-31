@@ -1389,7 +1389,7 @@ static int particles_on(void) {
     if (particles_x360 < 0) { const char *e = getenv("NFS_PARTICLES"); particles_x360 = e && !strcmp(e, "pc") ? 0 : e && !strcmp(e, "x360") ? 2 : e && (!strcmp(e, "retail") || !strcmp(e, "physical")) ? 1 : roots_x360_has("shaders") ? 1 : 2; }
     return particles_x360 > 0;
 }
-static int particles_style(void) { return particles_on() && (particles_x360 == 2 || X360_SHADER_LITS) && !(diag_on && postfx_look_variant("particlespc")); }
+static int particles_style(void) { return particles_on() && (particles_x360 == 2 || X360_SHADER_LITS) && !(diag_on && (postfx_look_variant("particlespc") || postfx_look_variant("pcnodrops") || postfx_look_variant("pcmask"))); }
 void materials_set_particles(int x360) {   // the F10 menu: live (the shader reads the mode per draw, the clamp per particle)
     particles_x360 = x360 < 0 ? 0 : x360 > 2 ? 2 : x360;
     if (diag_on) diag_event("materials: particles now %s", particles_style() ? "x360" : "pc");
@@ -1495,14 +1495,21 @@ void f_0074ACC0(Cpu *c) {   // Rain::Render: its quads (FUN_006d1e30) are flushe
 #define PARTICLE_CURSOR 0x0093CB1Cu
 #define PARTICLE_MAXD   X360F_PARTICLE_MAXD   // MaxParticleSize: the 06_particles VS default (generated)
 static uint32_t particle_vid = 99;
+static int particle_ndc(const float *m, const float *p, float *x, float *y);
 #include "tyre_spray.h"
 void f_006CEEE0_orig(Cpu *c);
 void f_006CEEE0(Cpu *c) {
     uint32_t view = M32(c->esp + 4);
     particle_vid = view ? M32(view + 4) : 99;
     if (particles_physical_enabled()) spray_light_start(c);
+    spray_drop_start(c);
     if (spray_enabled()) spray_start(c);
     f_006CEEE0_orig(c);
+}
+void f_006DA2F0_orig(Cpu *c);
+void f_006DA2F0(Cpu *c) {   // PlatEndParticleRender draws the batch
+    f_006DA2F0_orig(c);
+    spray_light_end();
 }
 static int particle_ndc(const float *m, const float *p, float *x, float *y) {
     float cx = 0, cy = 0, cw = 0;
@@ -1542,6 +1549,8 @@ void f_006C1160(Cpu *c) {
     f_006C1160_orig(c);
     particle_clamp(before);
     if (spray_active && before && M32(PARTICLE_CURSOR) == before + 96) spray_quad(particle, before);
+    if (spray_drop_mode && before && M32(PARTICLE_CURSOR) == before + 96 && MF32(particle+12) < .08f)
+        spray_drop(particle, before);
 }
 typedef struct MatShader {
     const char *name;                    // for logs

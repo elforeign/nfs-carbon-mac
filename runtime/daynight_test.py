@@ -263,12 +263,18 @@ int main(void) {
         float rear=0, top=0, bottom=0;
         for(int l=1;l<=2;l++) {
             float x=read_float(CONTEXT+0x50+4*l), z=read_float(CONTEXT+0x70+4*l);
-            float scale=read_float(CONTEXT+0x10+16*l)/car_light.sky;
+            float fill[3]; for(int i=0;i<3;i++) fill[i]=read_float(CONTEXT+0x10+16*l+4*i);
+            float scale=luma(fill)/car_light.sky;
+            // White paint must not turn lavender beside a neutral road: the shipped fills hold 1.5 to 1.8
+            // times as much blue as red, the road's light at this hour does not.
+            DaynightRecord road; record_io(tod,&road,0);
+            close_value(fill[2]/fill[0],road.ambient[2]/road.ambient[0],"horizon fill has the road light's blue");
+            close_value(fill[1]/fill[0],road.ambient[1]/road.ambient[0],"horizon fill has the road light's green");
             rear+=scale*fmaxf(.1f+sign*x,0);
             top+=scale*fmaxf(.1f+z,0);
             bottom+=scale*fmaxf(.1f-z,0);
         }
-        float fills=RIG[1][0]*RIG[1][3]+RIG[2][0]*RIG[2][3];
+        float fills=luma(RIG[1])*RIG[1][3]+luma(RIG[2])*RIG[2][3];
         close_value(rear/fills,.3f,"horizon rear sky");
         close_value(top/fills,.6f,"horizon upward sky");
         close_value(bottom/fills,0,"horizon downward sky");
@@ -417,7 +423,8 @@ def main():
             'rate_broken': source.replace('#define SECONDS_PER_GAME_HOUR 150.0', '#define SECONDS_PER_GAME_HOUR 90.0'),
             'weight_broken': source.replace('after.diffuse[i] *= clock_weight;', '(void)clock_weight;'),
             'sky_broken': source.replace('clock_weight * clock_weight;', '1.0f;'),
-            'cars_broken': source.replace('write_float(a + 4 * i, rgb[i] * f);', '(void)f;'),
+            'cars_broken': source.replace('write_float(a + 4 * i, mix(car_light.hue[i] * y, rgb[i], own) * f);', '(void)f, (void)y;'),
+            'blue_fill_broken': source.replace('postfx_look_variant("fillblue")) ? directional : 1;', 'postfx_look_variant("fillblue")) ? 1 : 1;'),
             'default_cars_broken': source.replace(
                 'cars_enabled = enabled && !(e && (!strcmp(e, "0") || !strcasecmp(e, "off")));',
                 ORIGINAL_CAR_DEFAULT),

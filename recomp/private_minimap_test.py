@@ -176,6 +176,7 @@ def check_frame(empty, fixed, draws, stock_draws):
 
 
 HARNESS = r'''
+CarbonMapRect world_choice_map_rect(void) { return (CarbonMapRect){1.089223904, -.145743989, 2.146260734, .911292841}; }
 #include <stdarg.h>
 uint8_t *G;
 int diag_on;
@@ -288,6 +289,7 @@ def fixture(out, native, broken=None, mutant=False):
 
 
 WORLD_HARNESS = r'''
+CarbonMapRect world_choice_map_rect(void) { return (CarbonMapRect){1.089223904, -.145743989, 2.146260734, .911292841}; }
 #include <stdarg.h>
 uint8_t *G;
 int diag_on;
@@ -503,6 +505,7 @@ def stream_fixture(out):
 ART_CALLER_SHA = '707f1fbba008733b3164419f1aa177a30165aa489bd2dee4df2d0bf61cf5b357'
 
 ART_HARNESS = r'''
+CarbonMapRect world_choice_map_rect(void) { return (CarbonMapRect){1.089223904, -.145743989, 2.146260734, .911292841}; }
 uint8_t *G;
 static unsigned checks, requests, resolves, draws, drains, releases, originals, depth_calls;
 static int active, scenario, resident = 1;
@@ -676,8 +679,8 @@ def art_fixture(out, pe):
     old = source[:begin]+'void carbon_worldmap_art_draw(Cpu *c,void (*original)(Cpu *)){original(c);}\n'
     binaries=[]
     # The veil left in place (the original Rockport-rect blackout): shift zero.
-    assert source.count('#define CARBON_ART_VEIL_SHIFT (-794.0f)')==1
-    unmoved = source.replace('#define CARBON_ART_VEIL_SHIFT (-794.0f)','#define CARBON_ART_VEIL_SHIFT (0.0f)')
+    unmoved = source.replace('float offset = carbon_art_veil(image, rect);','float offset = 0;')
+    assert unmoved != source
     unfaded = source.replace('M32(color + 12) = cx && cx < 3 && cy && cy < 3 ? 255 : 0;', 'M32(color + 12) = 255;')
     assert unfaded != source
     for name,code in (('good',source),('old',old),('unmoved',unmoved),('unfaded',unfaded)):

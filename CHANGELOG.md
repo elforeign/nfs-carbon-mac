@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.3
+
+- **Setup:** builds again on Macs with Apple's macOS 15 developer tools, and with the macOS 14 ones. It stopped with build errors.
+- **macOS 14:** the game no longer calls a macOS 15 function when it prepares its shaders.
+- **Road signs:** they no longer glow in Palmont's daylight.
+- **Combined world (Setup's World choice):** the world map now shows Rockport, and the arrow is where your car is. The crossing between Palmont and Rockport has pillars and one sea, shows both shores early and fades the light instead of switching it. The far building fronts no longer float over the sea at the bridge. Updating rebuilds your Combined world, so it takes longer than usual.
+
 ## 1.8.2
 
 - **New profile:** the name box comes filled in, and the name pad can be reopened after closing it (pad A or Square; B backs out).

@@ -523,6 +523,39 @@ static int carbon_tree_draw(Cpu *c, void (*original)(Cpu *)) {
  * .005 linear, about .061 encoded. Scale only the interior contribution. */
 #define CARBON_INTERIOR_GAIN .061f
 
+/* Effects 4 and 5 also draw cars. Road signs, posts and backs use
+ * a view-dependent RGB range of 7 on top of cvDiffuseMin. Fade
+ * that extra RGB with daylight, keeping the rig, texture and alpha.
+ * 0071ECB0 commits the effect immediately before the indexed draw. */
+static int carbon_sign_draw(Cpu *c, void (*original)(Cpu *)) {
+    uint32_t fx=M32(c->ecx+4);
+    if (fx!=4 && fx!=5) return 0;
+    uint32_t draw=M32(c->esp+16), texture=draw?M32(draw+4):0;
+    if (!texture || M8(texture+88)<4 || memcmp(G+texture+89,"SGN_",4)) return 0;
+    float day=carbon_daylight_weight();
+    if (day<=0) return 0;
+    uint32_t effect=M32(c->ecx+0x44), vt=effect?M32(effect):0;
+    uint32_t range=M32(c->ecx+0x70+0x2e*0x28); // cvDiffuseRange
+    if (!vt || !range) return 0;
+    Cpu work=*c;
+    work.esp-=32;
+    uint32_t args[]={effect,range,work.esp};
+    if (call_guest(&work,M32(vt+0x8c),3,args)) return 0;
+    float rgb[4], saved[4];
+    memcpy(rgb,G+args[2],sizeof rgb);
+    memcpy(saved,rgb,sizeof saved);
+    if (rgb[0]!=7 || rgb[1]!=7 || rgb[2]!=7) return 0;
+    for (int k=0;k<3;++k) rgb[k]*=1-day;
+    memcpy(G+args[2]+16,rgb,sizeof rgb);
+    uint32_t set[]={effect,range,args[2]+16};
+    if (call_guest(&work,M32(vt+0x88),3,set)) return 0;
+    original(c);
+    memcpy(G+args[2],saved,sizeof saved);
+    call_guest(&work,M32(vt+0x88),3,args);
+    call_guest(&work,M32(vt+0x104),1,&effect);
+    return 1;
+}
+
 /* 00727930 stores diffuse TextureInfo at draw+4. Restrict the change to
  * lit window cards in native WORLD, leaving signs and race overlays alone. */
 static int carbon_window_draw(Cpu *c, void (*original)(Cpu *)) {
@@ -565,6 +598,7 @@ void carbon_facade_draw(Cpu *c, void (*original)(Cpu *)) {
 #if __has_include("carbon_c3fog.h")
     if (carbon_c3fog_draw(c,original)) return;
 #endif
+    if (carbon_sign_draw(c,original)) return;
     if (carbon_window_draw(c,original)) return;
     if (carbon_tree_draw(c,original)) return;
     uint32_t draw = M32(c->esp+16), mesh = draw ? M32(draw+0x1c) : 0;

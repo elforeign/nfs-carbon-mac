@@ -2,6 +2,7 @@
 #include "render_gbuffer.h"
 #include "render_internal.h"
 #include "rt_native.h"
+#include "old_kit.h"
 #include "rt_osgate.h"
 #include "rt_quality.h"
 #include "rt_scene.h"
@@ -97,7 +98,7 @@ static void sun_make_shaders(unsigned mode) {
         d.fragmentLinkedFunctions = [MTLLinkedFunctions new];
         d.fragmentLinkedFunctions.functions = @[alphas[mode]];
         d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-        if (mw_reconstruction && !mode) d.colorAttachments[1].pixelFormat = MTLPixelFormatRG8Unorm;
+        if (mw_reconstruction && !mode) d.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
         trace_pipelines[mode] = [mtl newRenderPipelineStateWithDescriptor:d error:&error];
     }
     if ((mode || mw_reconstruction) && !foliage_pipeline && triangles[mode]) {
@@ -181,7 +182,7 @@ static int sun_grid(NSUInteger width, NSUInteger height, unsigned stride) {
     id<MTLTexture> first = [mtl newTextureWithDescriptor:d], second = [mtl newTextureWithDescriptor:d];
     if (!first || !second) return 0;
     if (mw_reconstruction) {
-        d.pixelFormat = MTLPixelFormatRG8Unorm;
+        d.pixelFormat = MTLPixelFormatRGBA8Unorm;
         vehicle_mask = [mtl newTextureWithDescriptor:d];
         if (!vehicle_mask) return 0;
         vehicle_mask.label = @"Current vehicle visibility and contact";
@@ -318,7 +319,9 @@ static void sun_contact_cars(SunParams *k) {
     }
     int sky = enabled && !(diag_on && postfx_look_variant("duskold")) && daynight_bounce_live();
     float low = fminf(1.f,fmaxf(0.f,(.68f-fabsf(k->light.z))/.40f));
-    if (sky) k->ambient.w = low*low*(3.f-2.f*low);
+    // A car blocks about half of the sky light at its bumper at every hour; the shader weights that with the ambient
+    // share, so direct sun hides it. The strips step aside for it near the player. `contactlow`: only at low sun.
+    if (sky) k->ambient.w = diag_on && postfx_look_variant("contactlow") ? low*low*(3.f-2.f*low) : 1.f;
     if (!car_shadow_roll && !k->ambient.w) return;
     const CarGround *cars;
     unsigned count = car_shadow_nearby(&cars);
@@ -452,7 +455,7 @@ static int sun_post(RenderTex *scene, RenderTex *depth, id<MTLTexture> surface, 
         if (@available(macOS 15.0, *)) {
             world_residency = rt_world_sun_residency();
             if (world_residency) {
-                [cmd useResidencySet:world_residency];
+                [(id)cmd useResidencySet:world_residency];
                 resources = [resources arrayByAddingObject:world_residency];
                 if (diag_on && world != previous_world)
                     diag_event("ray_sun: frame=%llu world_residency=1",(unsigned long long)frame_serial);

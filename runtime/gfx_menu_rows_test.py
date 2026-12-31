@@ -42,15 +42,13 @@ ENV_ONLY = {
     "NFS_NIGHT_BEAM": "Off brings back an older beam judged worse; not a useful choice",
     "NFS_REALISTIC_REACH": "the default road reach; Off is the way back to the earlier road floor",
     "NFS_BEAM_NEAR": "Optional headlight foreground fade pending visual review",
-    "NFS_SPRAY_LIGHT": "Sky-lit tyre spray pending visual review",
     "NFS_DUSK_GROUND": "rollback for low-sun sky contact under the vehicle contact setting",
     "NFS_CAR_GROUND_SHADOW": "rollback for the whole ground shadow; follows the vehicle contact setting",
     "NFS_ROAD_GLINT": "original brings back a known bug (the road flashes at speed); not a useful choice",
     "NFS_DAYNIGHT_SHADOWS": "needed for correct clock shadows; Off brings back a known bug",
     "NFS_DAYNIGHT_CARS": "needed for correct clock lighting of cars",
     "NFS_TUNNEL_LIGHT": "restores unbounced tunnel lamps for comparison",
-    "NFS_HEAD_GLOW": "rollback for the night clock's direct headlamp sprites",
-    "NFS_DUSK_LOOK": "way back to the previous dusk ramp; a menu row waits on the look judgement",
+    "NFS_DUSK_ZENITH": "off brings back violet car paint at dusk; sky, for the visible dome, waits on the look judgement",
     "NFS_DAYNIGHT_BAKE": "data path for a lamp bake folder",
     "NFS_SHADOW_X360_FADE": "part of Shadow fit = X360; follows that row",
     "NFS_CUBE_ONE_FACE": "the retail update schedule; Off only costs time",
@@ -74,6 +72,8 @@ NEW = {
     "NFS_RT_GI": ("graphics.rt_bounce", "mw", "off"), "NFS_RT_PAINT_REFLECTIONS": ("graphics.rt_paint", "mw", "off"),
     "NFS_PATH_TRACE": ("graphics.path_trace", "mw", "off"), "NFS_DAYNIGHT_LAMPS": ("graphics.daynight_lamps", "mw", "off"),
     "NFS_FLARE_STREAKS": ("graphics.flare_streaks", "mw", "off"), "NFS_TRAFFIC_HEADLIGHTS": ("graphics.traffic_headlights", "mw", "off"),
+    "NFS_HEAD_GLOW": ("graphics.headlight_glow", "mw", "off"), "NFS_DUSK_LOOK": ("graphics.dusk_colours", "mw", "off"),
+    "NFS_MIRROR_LAMPS": ("graphics.mirror_lamps", "mw", "off"),
     "NFS_ROAD_REFLECTION_CAR_GROUND": ("graphics.car_ground_mirror", "mw", "0"),
     "NFS_HEADLIGHT_PROJECTION": ("graphics.headlight_projection", "mw", "off"), "NFS_AUTO_BEAM": ("graphics.auto_beam", "mw", "off"),
     "NFS_BLUR_SHUTTER": ("graphics.blur_shutter", "mw", "0"),
@@ -164,6 +164,24 @@ def static_checks(allow):
     m = re.search(r'static Setting s_look_contact = \{[^;]*;', port)
     check(m and ".hidden" not in m.group(0) and ".label = \"Contact shadows\"" in m.group(0) and ".help" in m.group(0),
           "graphics.look_contact_shadows must be a listed row with label and help")
+    # A constructor runs before settings_init exports the saved choices, so a row's switch read only there ignores the
+    # menu (2026-12-24: Dawn and dusk colours, Street-lamp light on cars, Nearby lights colour cars). boot.c must call
+    # the reader again after settings_init.
+    boot = (RUNTIME / "boot.c").read_text()
+    after = boot[boot.index("    settings_init();"):]
+    envs = {l.split("\t")[0] for l in (RUNTIME / "switches.tsv").read_text().split("\n") if l.split("\t")[5:6] == ["yes"]}
+    early = 0
+    for p in sorted(RUNTIME.glob("*.[cm]")):
+        if p.stem.endswith("_test"):
+            continue
+        for m in re.finditer(r"__attribute__\(\(constructor\)\)[^;{]*?(\w+)\(void\) \{(.*?)\n\}", p.read_text(errors="ignore"), re.S):
+            for env in re.findall(r'getenv\("(NFS_\w+)"\)', m.group(2)):
+                if env in envs:
+                    early += 1
+                    names = {m.group(1), "daynight_" + m.group(1)}
+                    check(any(f"    {n}();" in after for n in names),
+                          f"{env}: {p.name} reads it in a constructor only, so the saved F10 choice does nothing")
+    check(early >= 4, f"constructor scan found only {early} switches")
     # new MW row blocks name their help with the restart note
     for name, (rid, game, _) in NEW.items():
         t = port if game == "mw" else CARBON_H.read_text()
@@ -273,7 +291,8 @@ MW_NEEDS = r'''
     CHECK(!need_of("graphics.rt_bounce"));
     setenv("NFS_DAYNIGHT", "off", 1);
     CHECK(need_of("graphics.daynight_lamps") && strstr(need_of("graphics.daynight_lamps"), "Day-night"));
-    CHECK(need_of("graphics.flare_streaks") && need_of("graphics.traffic_headlights") && need_of("graphics.car_locallight"));
+    CHECK(need_of("graphics.flare_streaks") && need_of("graphics.traffic_headlights") && need_of("graphics.headlight_glow") &&
+          need_of("graphics.dusk_colours") && need_of("graphics.mirror_lamps") && need_of("graphics.car_locallight"));
     CHECK(need_of("graphics.rt_bounce") && strstr(need_of("graphics.rt_bounce"), "Day-night"));
     unsetenv("NFS_DAYNIGHT");
     CHECK(!need_of("graphics.car_shadows") && !need_of("graphics.rt_road") && !need_of("graphics.rt_paint"));
@@ -422,7 +441,7 @@ def main():
             check(n == 0, f"{game} quality: {n} harness failures")
         if "--mutants" in sys.argv:
             def no_klook(src, st):
-                return src, re.sub(r'    \{"graphics\.(rt_|path_trace|daynight_lamps|flare_streaks|traffic_headlights|car_ground|headlight_projection|auto_beam|lamp_reflections|car_locallight)[^\n]*\n', "", st)
+                return src, re.sub(r'    \{"graphics\.(rt_|path_trace|daynight_lamps|flare_streaks|traffic_headlights|headlight_glow|dusk_colours|mirror_lamps|car_ground|headlight_projection|auto_beam|lamp_reflections|car_locallight)[^\n]*\n', "", st)
             def no_needs(src, st):
                 return re.sub(r"\.needs = need_\w+\}", ".needs = NULL}", re.sub(r", need_(clock|replaced|lamp_shadows|any_shadows|path|beam|lamp_cars)\);", ", NULL);", src)), st
             def info_shown(src, st):

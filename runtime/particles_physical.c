@@ -14,7 +14,7 @@ static ParticleLamps lamps;
 static uint32_t lamp_keys[8];
 int postfx_look_variant(const char *variant);
 int particles_physical_enabled(void) {
-    if (diag_on && (postfx_look_variant("softoff") || postfx_look_variant("particlespc"))) return 0;
+    if (diag_on && (postfx_look_variant("softoff") || postfx_look_variant("particlespc") || postfx_look_variant("pcnodrops") || postfx_look_variant("pcmask"))) return 0;
     if (diag_on && (postfx_look_variant("softon") || postfx_look_variant("softbroken") ||
                    postfx_look_variant("softlitoff") || postfx_look_variant("softhdoff"))) return 1;
     if (physical < 0) {
@@ -74,7 +74,7 @@ static const char particles_phase_msl[] =
 "    float4 q=p.x*m.k[4]+p.y*m.k[5]+p.z*m.k[6]+p.w*m.k[7];\n"
 "    return q.xyz / q.w;\n"
 "}\n"
-"static float3 particle_light(float4 p, constant MatConsts &m, constant ParticleLamps &lamps, float visibility, float2 depthSize, float alpha) {\n"
+"static float3 particle_light(float4 p, constant MatConsts &m, constant ParticleLamps &lamps, float visibility, float2 depthSize, float alpha, thread float3 &original) {\n"
 // The same list can replay at either size. A full viewport spans 2 NDC units,
 // a half-size depth target spans 1 on the unsplit axis. Keep the origin intact.
 "    if(any(depthSize*abs(m.k[3].xy) < 1.5f)) p.xy*=2.0f;\n"
@@ -92,7 +92,9 @@ static const char particles_phase_msl[] =
 "    float3 sky=m.k[8].xyz*(second ? mix(0.13f,0.27f,open) : mix(0.34f,1.0f,open));\n"
 // Estimate the plume opacity from a representative stack of 32 sprites.
 // Keep actual coverage and the contact fade independent of scattering.
-"    float tr=1.0f-saturate(alpha);\n"
+// Water uses the dense limit (zero transmission, unit coverage).
+"    bool spray=m.k[12].w>0.5f;\n"
+"    float tr=spray ? 0.0f : 1.0f-saturate(alpha);\n"
 "    tr*=tr; tr*=tr; tr*=tr;\n"
 // Source-over in display code gives A^2 instead of A on black. Estimate
 // effective coverage with eight contributing layers after texture/depth
@@ -112,12 +114,21 @@ static const char particles_phase_msl[] =
 "    float bounce=water ? 0.025f : 0.06f;\n"
 "    float sun=mix(0.5f+0.12f*mu*mu,min(phase,1.0f),tr);\n"
 "    float3 light;\n"
+"    if(spray) original=m.k[12].xyz+m.k[13].xyz*visibility*(12.56637061436f*particle_hg(mu,0.682f));\n"
 "    if(legacy) light=m.k[8].xyz+m.k[9].xyz*visibility*(4.0f*phase);\n"
 "    else if(second) light=min(card*card,gain*(sky*sky*(0.5f+bounce)+(card*card-sky*sky)*(sun+bounce)));\n"
 "    else if(water) {\n"
 "        float forward=min(phase,1.0f);\n"
 "        float3 incident=min(beam*beam,sky*sky*0.5f);\n"
 "        light=sky*sky*min(0.94f,gain*mix(0.88f,0.525f,tr))+incident*mix(max(forward,0.12f),forward,tr);\n"
+"        if(spray) {\n"
+// The bound above is the mean sky. The bright horizon and the lit road
+// feed the plume as well, or it reads darker than the wet road behind
+// it. Tuned by eye on held frames from 12:00 to 18:00 and at midnight.
+"            float3 luma=float3(0.2126f,0.7152f,0.0722f);\n"
+"            float lift=max(2.0f,4.3f-10.0f*dot(m.k[8].xyz,luma));\n"
+"            light=min(sky*sky,light)*(1.0f+lift);\n"
+"        }\n"
 "    } else {\n"
 "        float beamShare=saturate(max(elevation*(sun+bounce),phase));\n"
 "        light=min(white,gain*(sky*sky*mix(0.8f,0.56f,tr)+beam*beam*beamShare));\n"
@@ -132,6 +143,7 @@ static const char particles_phase_msl[] =
 "        float attenuation=pow(1.0f-r/f.w,2.0f)/(1.0f+r*r/64.0f);\n"
 "        float beam=3.14159265359f*particle_hg(dot(q,-ray),m.k[8].w);\n"
 "        float incident=h.w*cone*attenuation;\n"
+"        if(spray) original+=incident*(12.56637061436f*particle_hg(dot(q,-ray),0.682f));\n"
 "        light+=legacy ? incident*(4.0f*beam) : incident*incident*min(1.0f,gain*mix(0.5f,min(beam,1.0f),tr));\n"
 "    }\n"
 "    return legacy ? m.k[9].w*light : sqrt(m.k[9].w*light);\n"
@@ -148,7 +160,7 @@ static int particle_edit(char **source, const char *from, const char *to) {
 char *particles_physical_shader(char *source) {
     char *head=NULL;
     if (asprintf(&head,"%sfragment Out sm_main(",particles_phase_msl)<0) { free(source);return NULL; }
-    int ok=particle_edit(&source,"struct MatConsts { float4 k[4]; };","struct MatConsts { float4 k[12]; };") &&
+    int ok=particle_edit(&source,"struct MatConsts { float4 k[4]; };","struct MatConsts { float4 k[14]; };") &&
         particle_edit(&source,"fragment Out sm_main(",head) &&
         particle_edit(&source,"constant MatConsts &m [[buffer(4)]],","constant MatConsts &m [[buffer(4)]], constant ParticleLamps &lamps [[buffer(6)]],") &&
         particle_edit(&source,"    Out o;\n","    Out o; float physical_visibility=1.0f;\n") &&
@@ -158,14 +170,30 @@ char *particles_physical_shader(char *source) {
         particle_edit(&source,"        float s = lit1(tex1, smp1, uv, z);\n",
             "        float s = lit1(tex1, smp1, uv, z);\n        physical_visibility=s;\n") &&
         particle_edit(&source,"    return o;\n",
-            "    if(m.k[3].w > 0.5f && m.k[0].z < 0.5f && m.k[2].y > 0.5f) {\n"
-            "        float3 lit=particle_light(pi.pos,m,lamps,physical_visibility,float2(smoke_depth.get_width(),smoke_depth.get_height()),o.c0.a);\n"
+            "    if(m.k[3].w > 0.5f && m.k[0].z < 0.5f && (m.k[2].y > 0.5f || m.k[11].w > 1.5f)) {\n"
+            "        float3 original=0.0f;\n"
+            "        float3 lit=particle_light(pi.pos,m,lamps,physical_visibility,float2(smoke_depth.get_width(),smoke_depth.get_height()),o.c0.a,original);\n"
             // A bounded source and SrcAlpha/InvSrcAlpha make each overlap
             // a convex combination, including on the premultiplied late layer.
             "        float3 albedo=m.k[11].w < 0.0f ? 2.0f*tex.rgb*v0.rgb : sqrt(0.90f+0.10f*saturate(tex.rgb*m.k[10].w));\n"
             "        o.c0.rgb=albedo*lit;\n"
             "        if(m.k[2].w>0.5f && o.c0.a>0.001f) o.c0=float4(lit,1.0f);\n"
             "        if(m.k[11].w >= 0.0f)o.c0.a=saturate(o.c0.a);\n"
+            // Match thin source energy in the display-space blend. Overlap
+            // tends to the dense water colour, even for a bright forward sun.
+            // The additive drop batch reflects only a fraction of the sky.
+            // Normal-incidence water reflectance ((1.33-1)/(1.33+1))^2.
+            // Apply after interpolation to retain fractional vertex coverage.
+            "        if(m.k[11].w>1.5f) o.c0.a*=0.02f;\n"
+            "        else if(m.k[12].w>0.5f) {\n"
+            "            float3 luma=float3(0.2126f,0.7152f,0.0722f);\n"
+            "            float a=dot(2.0f*tex.rgb*v0.rgb*(0.93f*original),luma);\n"
+            "            float x=max(1.0f,a/max(dot(o.c0.rgb,luma),1.0e-6f));\n"
+            // The plume is hardly brighter than the road's own sky reflection.
+            // More cover would draw a flat solid block at any hour.
+            "            x=min(x,1.0f+3.0f*dot(m.k[8].xyz,luma));\n"
+            "            o.c0.a=1.0f-pow(1.0f-o.c0.a,x);\n"
+            "        }\n"
             "    }\n    return o;\n");
     free(head);
     if (!ok) { free(source);return NULL; }
@@ -242,8 +270,14 @@ void particles_physical_constants(MatConsts *out, unsigned view_id, const uint32
     out->k[11][1]=1.0f-viewport[1]*out->k[3][1];
     if(diag_on && postfx_look_variant("softlitoff"))out->k[3][3]=0;
     lighting_particle_scene(out->k[8],out->k[9],out->k[10]);
+    out->k[12][3]=0;
     out->k[2][3]=diag_on && postfx_look_variant("spraysecond") ? -1 : 0;
     if (out->k[11][3]>=0 && out->k[2][3]==0) {
+        if (out->k[11][3]>.5f && !(diag_on && (postfx_look_variant("spraynew") || postfx_look_variant("spraycard")))) {
+            memcpy(out->k[12],out->k[8],3*sizeof(float));
+            memcpy(out->k[13],out->k[9],3*sizeof(float));
+            out->k[12][3]=1;
+        }
         particle_daylight(out);
         if (diag_on && postfx_look_variant("spraycard")) out->k[2][3]=1;
     }

@@ -57,7 +57,7 @@ def layout_fixture():
         for macro, key, cat, order, label, helptext in re.findall(
                 r'^(HEAD|RTROW)\(\w+, "([\w.]+)", (SET_\w+), (-?\d+), ("[^"]*"),\s*("[^"]*")', src, re.M):
             records[key] = cat, order, label, helptext, 'SET_HEADING' if macro == 'HEAD' else 'SET_TOGGLE', '0', str(int(macro == 'RTROW'))
-    assert len(expected) == 149
+    assert len(expected) == 153
     assert not set(expected) - records.keys(), set(expected) - records.keys()
     output = []
     for key, (cat, order, label, helptext, kind, hidden, restart) in records.items():

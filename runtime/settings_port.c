@@ -59,6 +59,7 @@ void materials_set_grass(int x360);
 void materials_set_water(int x360);
 void materials_set_building_glass(int x360);
 void materials_set_particles(int x360);
+void tyre_spray_set(int choice);
 void materials_set_trees(int x360);
 void auxlights_set_enabled(int x360);
 void lighting_set_world(int neutral);         // lighting.c
@@ -225,6 +226,12 @@ RTROW(s_streaks, "graphics.flare_streaks", SET_LIGHTING, 42, "Lamp streaks",
     "Lamps stretch into light trails as you drive fast at night. No measurable fps cost. Needs restart.", "NFS_FLARE_STREAKS", 1, need_clock);
 RTROW(s_traffic_lights, "graphics.traffic_headlights", SET_LIGHTING, 43, "Traffic headlights on road",
     "Other cars light the road ahead of them at night. No measurable fps cost. Needs restart.", "NFS_TRAFFIC_HEADLIGHTS", 1, need_clock);
+RTROW(s_head_glow, "graphics.headlight_glow", SET_LIGHTING, 44, "Headlight glow",
+    "Other cars' headlights show a bright bulb and a small glare at night, in the mirror too. Off draws the PC's faint lamps. No measurable fps cost. Needs restart.", "NFS_HEAD_GLOW", 1, need_clock);
+RTROW(s_dusk_look, "graphics.dusk_colours", SET_LIGHTING, 40, "Dawn and dusk colours",
+    "Dawn and dusk last longer, with a warm horizon that turns blue overhead. Off changes from day to night faster, without the warm light. No measurable fps cost. Needs restart.", "NFS_DUSK_LOOK", 1, need_clock);
+RTROW(s_mirror_lamps, "graphics.mirror_lamps", SET_MIRROR, 55, "Lamp light in mirror",
+    "Street lamps and other cars light the road in the mirror at night, as in the main view. About 0.2 ms a frame at 4K. Needs restart.", "NFS_MIRROR_LAMPS", 1, need_lamp_cars);
 static const char *const kCarGround[] = {"Retail", "True"};
 static Setting s_car_ground = {.id = "graphics.car_ground_mirror", .category = SET_WORLD, .order = 91, .label = "Wet-road car reflection",
     .help = "True mirrors your car about the road under it; Retail mirrors it about its own body, which floats the reflection. No fps cost. Needs restart.",
@@ -248,7 +255,7 @@ static void register_gfx_rows(void) {
     s_path.hidden = !path;
     s_rt_info.hidden = rt;
     REG(h_rt); REG(h_exp); REG(s_rt_info); REG(s_rt_shadows); REG(s_rt_sun); REG(s_car_shadows); REG(s_rt_road); REG(s_rt_bounce);
-    REG(s_rt_paint); REG(s_blur_shutter); REG(s_path); REG(s_lamps); REG(s_streaks); REG(s_traffic_lights); REG(s_car_ground); REG(s_beam);
+    REG(s_rt_paint); REG(s_blur_shutter); REG(s_path); REG(s_lamps); REG(s_streaks); REG(s_traffic_lights); REG(s_head_glow); REG(s_dusk_look); REG(s_mirror_lamps); REG(s_car_ground); REG(s_beam);
     REG(s_auto_beam); REG(s_lamp_cars); REG(s_local_light);
 }
 
@@ -463,6 +470,11 @@ static Setting s_particles = {.id = "graphics.particles", .category = SET_WORLD,
     .type = SET_CHOICE, .choices = (const char *const[]){"Retail", "Physical", "PC", "X360"},
     .values = (const char *const[]){"retail", "physical", "pc", "x360"}, .nchoices = 4, .def = 1,
     .env = "NFS_PARTICLES", .apply = particles_apply};
+static Setting s_tyre_spray = {.id = "graphics.tyre_spray", .category = SET_WORLD, .order = 76, .label = "Tyre spray",
+    .help = "Natural takes its light from the sky and streetlights. Bright is whiter. Both grow with speed and cost about 1.8 ms a frame in 4K city rain. Original is the thinner PC spray. Needs Particles on Physical.",
+    .type = SET_CHOICE, .choices = (const char *const[]){"Natural", "Bright", "Original"},
+    .values = (const char *const[]){"natural", "bright", "original"}, .nchoices = 3, .def = 0,
+    .env = "NFS_TYRE_SPRAY", .apply = tyre_spray_set};
 static void aux_apply(int v) { auxlights_set_enabled(v == 1); }
 static Setting s_aux = {.id = "graphics.scenery_lights", .category = SET_LIGHTING, .order = 45, .label = "Scenery lights",
     .help = "PC keeps the original scenery lighting, while X360 adds tunnel and road lights on exactly matched scenery (unmatched scenery keeps PC lighting).",
@@ -905,7 +917,7 @@ __attribute__((constructor)) static void settings_port_register(void) {
     REG(s_replay_arm); REG(s_replay_save); REG(s_replay_key_enabled); REG(s_replay_key); REG(s_replay_pad);
     REG(s_hdr); REG(s_hdr_status); REG(s_framelimit);
     REG(s_vrr);
-    REG(s_postfx); REG(s_speedblur); REG(s_glow); REG(s_bloomsurf); REG(s_high); REG(s_band); REG(s_tone); REG(s_paint); REG(s_glass); REG(s_traffic); REG(s_headlamp); REG(s_real_materials); REG(s_carnm); REG(s_flake); REG(s_grass); REG(s_trees); REG(s_water); REG(s_bglass); REG(s_aux); REG(s_particles); REG(s_worldlight); REG(s_refl); REG(s_ripples); REG(s_rain_cover); REG(s_roadfilm); REG(s_parallax); REG(s_drops); REG(s_mirror); REG(s_mirrorsize); REG(s_mirrordetail); REG(s_mirrorview); REG(s_mirrorfog); REG(s_mirrormsaa); REG(s_detail); REG(s_stream); REG(s_hdtex); REG(s_uitex); REG(s_fit);
+    REG(s_postfx); REG(s_speedblur); REG(s_glow); REG(s_bloomsurf); REG(s_high); REG(s_band); REG(s_tone); REG(s_paint); REG(s_glass); REG(s_traffic); REG(s_headlamp); REG(s_real_materials); REG(s_carnm); REG(s_flake); REG(s_grass); REG(s_trees); REG(s_water); REG(s_bglass); REG(s_aux); REG(s_particles); REG(s_tyre_spray); REG(s_worldlight); REG(s_refl); REG(s_ripples); REG(s_rain_cover); REG(s_roadfilm); REG(s_parallax); REG(s_drops); REG(s_mirror); REG(s_mirrorsize); REG(s_mirrordetail); REG(s_mirrorview); REG(s_mirrorfog); REG(s_mirrormsaa); REG(s_detail); REG(s_stream); REG(s_hdtex); REG(s_uitex); REG(s_fit);
     REG(s_look_data); REG(s_look_contact); REG(s_look_smoke); REG(s_look_fog); REG(s_look_mirror_art);
 #if !defined(NFS_PUBLIC) || !NFS_PUBLIC
     REG(s_look_reflections); REG(s_look_later_textures); REG(s_addcar_weight);

@@ -332,6 +332,7 @@ static const struct { const char *id, *pc, *x360; } kLook[] = {
     {"graphics.road_film", "0", "0"},
     {"graphics.rain_ripples", "pc", "x360"},
     {"graphics.particles", "pc", "x360"},
+    {"graphics.tyre_spray", "original", "original"},
     {"graphics.raindrops", "pc_before", "x360"},     // PC: as the PC drew them
     {"graphics.speed_blur", "off", "x360"},          // the PC had no radial blur
     {"graphics.shadow_fit", "pc", "x360"},
@@ -378,6 +379,9 @@ static const struct { const char *id, *pc, *x360; } kLook[] = {
     {"graphics.daynight_lamps", "off", "off"},
     {"graphics.flare_streaks", "off", "off"},
     {"graphics.traffic_headlights", "off", "off"},
+    {"graphics.headlight_glow", "off", "off"},
+    {"graphics.dusk_colours", "off", "off"},
+    {"graphics.mirror_lamps", "off", "off"},
     {"graphics.car_ground_mirror", "0", "0"},        // retail mirrors the car body
     {"graphics.headlight_projection", "off", "off"},
     {"graphics.auto_beam", "off", "off"},

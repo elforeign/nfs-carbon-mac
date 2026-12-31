@@ -245,6 +245,7 @@
 00511210    extratrax.c: UIEATraxScreen::OptionsDidNotChange (compares the port's song list)
 00511260    extratrax.c: UIEATraxScreen::RestoreOriginals (restores the port's song list)
 006CEEE0    materials.m: PlatStartParticleRender (keeps the view id for the R21 particle size clamp)
+006DA2F0    materials.m: PlatEndParticleRender (ends the tyre spray light with its batch)
 006C1160    materials.m: PlatAddParticle (X360 0.65 size clamp on the CPU-built quad, NFS_PARTICLES=x360)
 0074ACC0    materials.m: Rain::Render (its streak draws get the X360 ePoly shading, not the particle PS, NFS_PARTICLES=x360)
 006D1E30    materials.m: rain streak quad add (streak colour follows the day-night scene light and front lamps)

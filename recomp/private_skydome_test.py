@@ -131,6 +131,9 @@ void f_00729320(Cpu *c) {
 }
 #include "native.inc"
 static int carbon_dn_imported_view;
+static float carbon_dn_crossing;
+#include "crossing.inc"
+#define carbon_dn_float(address) MF32(address)
 static int carbon_dn_on(void) { return 1; }
 #include "skydome.inc"
 static float carbon_compat_day(void) { return .75f; }
@@ -171,6 +174,10 @@ int main(void) {
     M16(0x7014)=2400;run(0xED85BA82);CHECK(binds==0&&destroys==0);CHECK(carbon_dn_imported_view==0);CHECK(carbon_dn_grade_weight()==0);
     M16(0x7012)=2100;run(0xED85BA82);CHECK(carbon_dn_imported_view==1);CHECK(carbon_dn_grade_weight()==.75f);
     row=0;run(0xED85BA82);CHECK(carbon_dn_imported_view==0);CHECK(carbon_dn_grade_weight()==0);
+    reset();MF32(0x5040)=3000;MF32(0x5044)=-1730;run(0xED85BA82);CHECK(carbon_dn_crossing==0); /* no deck */
+    M16(0x7012)=1900;run(0xED85BA82);CHECK(carbon_dn_imported_view==1);CHECK(carbon_dn_crossing==1);
+    MF32(0x5040)=2740;run(0xED85BA82);CHECK(carbon_dn_crossing==.5f);
+    MF32(0x5040)=2400;run(0xED85BA82);CHECK(carbon_dn_crossing==0);
     reset();unsetenv("NFS_CARBON_TRACK_OVERLAY");run(0xED85BA82);CHECK(queries==0&&binds==0);
     reset();setenv("NFS_CARBON_TRACK_OVERLAY","",1);run(0xED85BA82);CHECK(queries==0&&binds==0);
     reset();imported_ready=0;run(0xED85BA82);CHECK(binds==0&&destroys==0);
@@ -224,6 +231,7 @@ def main():
     assert not (HERE/'private_runtime/hooks/skydome.json').exists()
     (out/'native.inc').write_text('\n'.join(fragments[a] for a in ('0055BF70','0055BFB0','0055E7E0','007AF7F0')))
     production=(HERE/'private_runtime/carbon_daynight_sky.h').read_text()
+    (out/'crossing.inc').write_text(re.search(r'static float carbon_dn_crossing_at\(.*?\n}\n',production,re.S)[0])
     production=re.search(r'void carbon_daynight_view\(.*?\n}',production,re.S)[0]
     assert hashlib.sha256(OLD_SELECTOR.encode()).hexdigest()==OLD_SELECTOR_SHA256
     # Independently check the native archive's visibility rows have no source marker.

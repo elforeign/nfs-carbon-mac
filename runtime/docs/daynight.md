@@ -224,6 +224,14 @@ retaining black, white and highlight detail below white. Both retail programs
 use the same curve. The ordinary pass adds bloom before the lookup and the
 enhanced pass adds it later. Fades and vignette keep their native arithmetic.
 
+Road signs use the car lighting programs. On effects 4 and 5, sign
+textures (`SGN_`) with a diffuse range of (7, 7, 7) get that range
+multiplied by one minus the same daylight weight. This fades the extra
+brightness when a sign faces the viewer. The base diffuse lighting,
+alpha, reflections and fog stay intact. Each draw restores the shared
+effect vector and commits it before the next material.
+See the [held sign measurements](../../run_shots/carbonsigns.md).
+
 The native scene flare pass scales the glow above bend warning lamps (type 29)
 and on road studs (type 14) by one minus the Palmont daylight weight. The
 yellow arrow, bulb mesh and road surface still draw. The street-light clock
@@ -326,7 +334,7 @@ builds more gradually as direct sunlight fades. D65 skips the tint.
 Lamp level and headlight exposure retain their original 05:00–07:00
 and 17:00–19:00 ramps. Carbon keeps its original clock blend.
 
-`NFS_DUSK_LOOK=0/off` (default on, read at start) turns the Most Wanted dusk look off: `n` is
+`NFS_DUSK_LOOK=0/off` (default on, read at start; F10 Lighting > Dawn and dusk colours) turns the Most Wanted dusk look off: `n` is
 `1-smoothstep((T-5)/2)` over 05:00–07:00 and `smoothstep((T-17)/2)` over 17:00–19:00, with no warm
 ambient and no dusk term in the sky shader.
 
@@ -409,6 +417,25 @@ The existing clock and car switches, in-game flow and rig checks still apply.
 Most Wanted. `BOOT_DIAG_LOOK_AB=rigold` selects them for a held render.
 The shader and draw count stay unchanged. The CPU updates six direction
 components per car context during the low-sun fade.
+
+Both fills are blue in the shipped rig (blue / red 1.82 and 1.54). By day the
+sun balances them. At the horizon they were the only light on many faces, so
+white paint turned lavender beside a neutral road line (decoded blue / green
+2.3 against 1.1). Their hue now moves to the world's ambient light with the
+same `1-d`, at the fill's own luminance: noon and midnight are unchanged.
+`BOOT_DIAG_LOOK_AB=fillblue` is the previous hue on a held frame.
+
+The dome's overhead colour at twilight was the second cause of violet paint.
+`(.10,.24,.56)` has plausible ratios for light, but the scene holds display
+values; decoded with 2.2 it has 6.4 times as much blue as green. The reflection
+cube now gets CIE daylight at 20 000 K (blue / green 1.8) at the same
+luminance (.052). The visible dome keeps the colour the owner approved.
+`NFS_DUSK_ZENITH=reflection|sky|off` (default reflection, read at start): `sky`
+uses it for the visible dome too and waits for the owner's eye, `off` restores the first
+colour everywhere. `BOOT_DIAG_LOOK_AB=zenithold,zenithsky`; the reflection cube
+refreshes one face per frame, so compare its colour between runs.
+Race 15.1.1 at 06:00, 18 s, bumper edge: RGB 70,25,55 to 91,28,40
+([before and after](../../run_shots/dawnpaint.jpg)).
 
 [Three matched dawn views](../../run_shots/dawncar-rosewood.jpg) show the
 BMW M3 GTR at simulation seconds 8, 25 and 70. Race 15.1.1 used autodrive,
@@ -1247,9 +1274,12 @@ require the selected shader to contain the replacement inputs, so a failed
 replacement compilation retains the original fallback.
 
 Missing source files or a missing named record remove the generated include.
-Without it, and in every public build, shader replacement and binding return
-immediately: the original sky remains darkened by J2's lighting block. A stale
-private include cannot enable the texture in a public build. No new switch is
+Without it, and in every public build, the port draws the picture itself at the
+first bind (`own_sky_pixels`, 256x256): wrapping noise for the clouds, and the
+Moon's seas placed by their real latitude, longitude and size. Until 4.16.0 a
+player's build had no replacement sky at all: no dusk colours, no moon. A stale
+private include cannot enable the authored texture in a public build. The held
+look variant `ownsky` shows a player's picture in a private build. No new switch is
 introduced, and the second game runtime does not link this unit.
 
 The solar producer at `00503830` queues only the two type-21 sprites. It now
@@ -1603,8 +1633,8 @@ by L and prepares nothing at 0. Lamp textures stay `_ON`: none of the 92 retail 
 BOOT_DIAG: `daynight_carlamps: frame=N L= head_in= head_out=` on each captured frame; check
 `runtime/daynight_carlamps_test.py --proof`.
 
-With the clock driving at night, `NFS_HEAD_GLOW` (default on, `off` or `0` restores
-the prior sprites) reuses the two direct type-0 polygons for a bulb and glare.
+With the clock driving at night, `NFS_HEAD_GLOW` (F10 Lighting > Headlight glow, default on,
+`off` or `0` restores the prior sprites) reuses the two direct type-0 polygons for a bulb and glare.
 `flare_streaks.c` dispatches the car call site to `daynight_head_poly` before
 the world streak switch. Main and mirror use the marker direction, fading
 from cosine 0.9 to zero at 60 degrees. The core is 15 cm across with a

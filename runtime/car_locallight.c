@@ -314,7 +314,8 @@ void car_locallight_apply(uint32_t context, uint32_t position, uint32_t local_wo
     if (diag_on && !postfx_look_variant("carlightzero")) count(g, p, level, light_luma(g));
 }
 
-__attribute__((constructor)) static void car_locallight_register(void) {
+void car_locallight_configure(void);
+__attribute__((constructor)) void car_locallight_configure(void) {
     const char *e = getenv("NFS_CAR_LOCALLIGHT");
     car_locallight_on = !(e && !strcmp(e, "0"));
     e = getenv("NFS_LAMP_REFLECTIONS");

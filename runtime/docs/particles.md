@@ -40,8 +40,8 @@ cards with single scattering, without volume density or multiple scattering.
 
 ### Light on tyre spray and smoke
 
-`NFS_SPRAY_LIGHT=sky` turns on the light described here (restart). Unset keeps the original brighter light, which the
-owner approved on 12-23. He has not compared the two yet.
+F10 > World > Tyre spray (live, `NFS_TYRE_SPRAY`) picks it: `natural` uses the light described here (default, owner
+12-24), `bright` keeps the brighter first version (his 12-23 default), `original` is the PC game's spray and light.
 
 **Proven in code.** At each emitter draw the renderer follows the group to
 its attribute collection and parents. This works after a wheel releases its
@@ -84,7 +84,20 @@ energy as indirect fill. Direct light scales with openness. The clock's
 night blend removes the opposing moon key from the solar beam and
 limits full-night sky RGB to .13 before shelter. These are estimates.
 
-**Direction and density.** For a horizontal ray, half the normalized
+**Water in sky mode.** The shader keeps the original ambient and sun
+alongside the sky estimate. It evaluates the original source, including
+texture, vertex tint and lamps, and the dense water source at each pixel.
+The latter uses .88 of local sky energy plus the dense beam term below,
+clamped to sky per channel before headlamp light. In display RGB the
+ratio of original to dense Rec. 709 luma gives x, with a minimum of 1
+and a cap of 8 at night (sky luma at or below .13).
+After depth fade, replace alpha a with 1−(1−a)ˣ. Thin spray on black
+approximates the original contribution. Overlap approaches the dense
+colour. A bright road reduces contrast because it is attenuated too.
+Held redraws use `sprayold` for original light, `spraynew` for the
+previous sky model and `sprayd` with sky enabled for this version.
+
+**Previous sky model and held comparisons.** For a horizontal ray, half the normalized
 Henyey–Greenstein phase sees a uniform upper sky. Thin water starts
 at .525 of sky energy including ground return. Multiple scattering
 fills dense water toward .88, capped at .94 after coverage correction.
@@ -516,9 +529,10 @@ system totals peaked at 817 or fewer out of 1,024 in the four initial
 
 ### Speed-dependent spray
 
-On by default with Physical particles (owner 12-23). Start with
-`NFS_TYRE_SPRAY=off` for the original spray. Retail, PC and X360 particles
-keep the original unless `speed` is set. This affects the main view. The wheel must
+On by default with Physical particles (owner 12-23). `original`
+turns it off. Retail, PC and X360 particles always keep the original.
+Cost in 4K city rain (12-23, 17:30, owner settings, two or more runs each): original
+9.0 ms GPU per frame, natural and bright 10.8. This affects the main view. The wheel must
 have the wet asphalt driving group. Road wetness scales alpha, and a dry
 surface, the player's authored rain shelter or a covered wheel on the
 [roof map](rain-cover.md) suppresses spray, fading over 0.4 s so that
@@ -526,6 +540,14 @@ branches and signs overhead do not blink the trail. Disabling that map leaves
 the game's shelter tests. The new mist uses the same particle material,
 texture, vertex colour and light response as its source. Use Physical
 for headlight illumination and depth fading.
+
+With `natural` the wheel instead dries over 20 m of
+covered travel using a smoothstep, and reloads on exposed wet pavement.
+The distance is an estimate. Each native sprite and its copies retain
+the wheel film at first draw. The pool address, emitter, group and
+remaining lifetime identify the sprite after the wheel releases the
+group. A draining batch uses its surviving sprites without adding any
+new ones. This cannot extend a batch after the game retires it.
 
 **Proven in code.** The simulation still emits the same particles. At
 render time, `tyre_spray.h` fills the space between consecutive sprites
@@ -603,6 +625,39 @@ make this a geometry estimate.
 quad clamp and the default path on 804,864 quads in the three-opponent
 race. All 96 bytes per quad matched, including every RGBA channel.
 Independent launches varied, so this verifies the draw inputs only.
+
+### Individual drops in sky light
+
+**Proven.** The wet driving group also emits texture `C9678BA8`. A
+single 0.0325-radius card contains two round highlights. This draw uses
+SrcAlpha/One, so it originally skipped the lighting applied to the
+SrcAlpha/InvSrcAlpha mist. The PC particle look also shows the dots.
+Speed spray can move them out from behind the body and boost their alpha.
+
+Only Physical with `natural` reshapes these drops. The
+billboard edges define the view plane. Project the particle velocity
+(+0x10 through +0x18, UpdateParticles 00508C30) onto it and sweep a
+tenth-scale card over 1/80 s. Scale alpha by the ratio of the reduced
+card area to swept area. Each bright core spans about a quarter of the
+card. Keep a one-pixel sampling footprint for the core, compensating
+in alpha, and fade smoothly below half a pixel. The additive draw
+uses the same sky and lamps as the water, with 2% reflection in place
+of the mist overlap correction. **Estimate.** This approximates a clear
+water surface at normal incidence. Exposure and drop size are estimates.
+
+The mist raises its cover to keep the thin plume's brightness, by at
+most 1 + 3 × sky (luma of `k[8]`), at every hour. More cover drew flat
+grey sheets at dusk and from 16:00 to 17:30. The plume is lit up to
+3 × the mean sky, 4 × at midnight, for the bright horizon and lit
+road. **Estimate:** all factors, tuned by eye at 12:00, 16:00, 17:00,
+17:30, 18:00 and 0:00.
+
+For held shots with sky enabled, bracket each draw with the same look
+without drops. Use `pcmask,particlespc,pcnodrops` for PC particles,
+`oldmask,sprayold,oldnodrops` for the default and
+`skymask,skydots,skynodrops,skyfixed,skyblank` for the original and
+new sky drops. The `wetdrop` events give the projected corners for
+each pose. `sprayhide` also hides the mist.
 
 ### Wheel counts at dusk
 

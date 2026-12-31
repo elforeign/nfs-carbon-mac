@@ -26,7 +26,7 @@ static int layout_check(void) {
     static const char *const costs[][2]={
         {"graphics.grass","4 ms at 4K"}, {"graphics.antialiasing","2.1 ms"},
         {"graphics.hdr_output","108 to 89 fps"}, {"graphics.car_paint","no measurable"},
-        {"graphics.particles","0.107 ms"}, {"graphics.rain_cover","112.3 fps"},
+        {"graphics.particles","0.107 ms"}, {"graphics.tyre_spray","1.8 ms"}, {"graphics.rain_cover","112.3 fps"},
         {"graphics.raindrops","120 fps"}, {"graphics.mirror_size","no measurable"},
         {"graphics.mirror_detail","0.3 ms"}, {"graphics.mirror_msaa","9.2 ms"},
         {"graphics.hd_textures","no measurable"}, {"graphics.shadow_fit","0.2 ms"},

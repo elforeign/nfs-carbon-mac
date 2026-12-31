@@ -618,7 +618,9 @@ road's per-pixel eye direction off.
 
 In Most Wanted a receiver that belongs to the vehicle scene (a vehicle triangle
 at the visible surface, or vehicle glass between the surface and the eye) takes
-the fixed light direction and the static casters only, with no contact term.
+fixed light directions and the static casters only, with no contact term. Five rays span the same disk the road's
+jittered ray covers over time, nine where the five disagree, so a leaf edge is soft on the paint without history (one ray shows the leaf card's texels).
+([before and after](../../run_shots/tree_shadow_grain.jpg), forest race 15.1.1 at noon).
 Most Wanted reprojects only static caster visibility. Moving casters use the
 current frame's directional and contact tests, which prevents a vehicle's
 previous poses from leaving shadows on the road. The directional vehicle ray
@@ -652,7 +654,9 @@ the lamp fade and uses the same horizon fade. With the clock off, the game
 controls shadow strength up to 0.72.
 Cloud (game value 0..1) softens it: a quarter is left under full overcast; night is unchanged.
 Both games reconstruct alpha-tested foliage visibility from nearby trace cells
-with matching receiver depth and normals. The foliage filter excludes opaque blockers and vehicle shadows. The filter runs at trace resolution
+with matching receiver depth and normals. A caster is foliage when its draw is alpha tested and its model is a tree (`XT_`) or, in
+Most Wanted, uses the tree effect: the redwoods draw their leaves with the plain world effect. The foliage filter excludes opaque
+blockers and vehicle shadows. The filter runs at trace resolution
 before the full-resolution composite. For diagnostics, `rtsunleafraw` uses the
 raw grid for a held redraw and `rtsunleafbase` uses it for the full run.
 The receiver normal is built from the clip-space step to each neighbouring
@@ -778,10 +782,15 @@ lights are ready their coverage sets the blend with the retail shadow.
 The retail decal remains in other views and during ray-scene fallback. The garage
 draws its underglow pool above the retail shadow.
 
-At low sun, the primary ray view also darkens the visible road just outside the
-sill and bumper. The clock fades this extra contact in as the absolute vertical
-component of the light falls from 0.68 to 0.28. It stays at full weight across
-the horizon and fades out as the moon rises. The existing direct ray still
+The primary ray view also darkens the visible road just outside the
+sill and bumper. It holds at every hour and
+darkens the sky's share of the road's light only: 0.28 of open road beside the
+car under the moon and in a wall's shade by day alike, while direct sun keeps
+its own ray. Until 12-24 it ran only at low sun; since the strips step aside
+near the player, cars had no visible contact at midnight or in noon shade
+(1.00). `BOOT_DIAG_LOOK_AB=contactlow` is that version
+([pictures](../../run_shots/car_contact_hours.jpg): old strips, low sun only,
+now). The existing direct ray still
 tests both buildings and cars. Its penumbra grows with blocker distance.
 Sky contact uses the ambient share of the forward lighting, so it survives
 zero directional strength and does not need a strip on the receiver.

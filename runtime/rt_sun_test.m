@@ -5,6 +5,7 @@
 // Metal fixture luma: world .23922, vehicle .32157, open 1.00000.
 // With HDR active, 2/2 directional composite pipelines are ready at startup.
 // The former lazy composite path leaves 0/2 ready (exit 1).
+// Penumbra of a 100 m caster on a vehicle body: 5 partial pixels, 1 with the one fixed ray (old edges).
 // A vehicle-surface receiver reads .32157 under the world caster (no contact
 // term) and 1.00000 under a vehicle caster; without the receiver test it
 // reads .23529 and .32157.
@@ -202,7 +203,7 @@ static void frame(RenderTex *scene, RenderTex *depth, id<MTLBuffer> result, floa
             destinationOrigin:MTLOriginMake(0,0,0)];
         [b endEncoding];
     }
-    CHECK(sun_post(scene,depth,surface,PLATFORM,dusk?(simd_float3){1,0,0}:downward?(simd_float3){.6,0,.8}:sun,.68f,lighting,0));
+    CHECK(sun_post(scene,depth,surface,PLATFORM,dusk==2?(simd_float3){.14f,0,.99f}:dusk?(simd_float3){1,0,0}:downward?(simd_float3){.6,0,.8}:sun,.68f,lighting,0));
     id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
     [b copyFromTexture:scene->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
         sourceSize:MTLSizeMake(WIDTH,HEIGHT,1) toBuffer:result destinationOffset:0
@@ -499,6 +500,23 @@ int main(int argc, char **argv) { @autoreleasepool {
     float body_world=pixel(result,27,32), body_vehicle=pixel(result,53,32);
     printf("vehicle receiver: world caster %.5f vehicle caster %.5f\n",body_world,body_vehicle);
     CHECK(body_world>.30f && body_world<.34f && body_vehicle>.99f);
+
+    // A caster 100 m up the light softens over 1.2 m on the body. One fixed ray gives a hard edge.
+    NSArray *near_casters = world_scene;
+    world_scene = blocker(68,16,-75,0xff);
+    vehicle_scene = planes((const float[1][3]){{-40,80,5}},1,0xff);
+    rt_sun_reset();
+    frame(&scene,&depth,result,0);
+    unsigned soft=0; float body_dark=1, body_lit=0;
+    for (unsigned x=4; x<WIDTH-4; ++x) {
+        float v=pixel(result,x,32);
+        body_dark=fminf(body_dark,v); body_lit=fmaxf(body_lit,v);
+        soft+=v>.40f && v<.94f;
+    }
+    printf("vehicle receiver penumbra: %u partial pixels, %.5f to %.5f\n",soft,body_dark,body_lit);
+    CHECK(body_dark<.34f && body_lit>.99f);
+    CHECK(soft>=4);
+    world_scene = near_casters;
     vehicle_scene = casters;
     float smooth=movement(&scene,&depth,result,NULL), raw=movement(&scene,&depth,result,"rtsunraw");
     printf("contact motion mean absolute change: history %.6f raw %.6f\n",smooth,raw);
@@ -713,6 +731,35 @@ int main(int argc, char **argv) { @autoreleasepool {
     float rival=pixel(result,36,32);
     printf("dusk rival %.4f\n",rival);
     CHECK(rival<.4f);
+    // Moon or shaded noon: the light is high and gives this road nothing. The sky the car blocks is the same as at
+    // dusk (it was dropped above 43 degrees, which left cars floating at night). Half of it is blocked at the bumper.
+    const SunLighting moonlit={.direct={0,0,0},.ambient={.6f,.6f,.6f}};
+    float high[3];
+    lighting=&moonlit; dusk=2;
+    frame(&scene,&depth,result,0); high[0]=pixel(result,36,32);
+    CarGround upright=rolled_rival;
+    rolled_rival.center.x=100.f;
+    frame(&scene,&depth,result,0); high[2]=pixel(result,36,32);
+    rolled_rival=upright;
+    variant="contactlow"; frame(&scene,&depth,result,0); high[1]=pixel(result,36,32); variant="rtsuncontact";
+    printf("high light rival %.4f, only at low sun %.4f, no car %.4f\n",high[0],high[1],high[2]);
+    CHECK(high[0]<.4f && high[1]>.9f && high[2]>.9f);
+    // The same by day. In the shade of a wall the road has sky light only, so the car darkens it by the same share as
+    // under the moon. In the sun the direct light stays whole: only the sky's part goes.
+    float day[4];
+    lighting=&daylight; variant=NULL;
+    frame(&scene,&depth,result,0); day[0]=pixel(result,36,32);
+    world_scene=blocker(0,12,-1,0xff);
+    frame(&scene,&depth,result,0); day[1]=pixel(result,36,32);
+    rolled_rival.center.x=100.f;
+    frame(&scene,&depth,result,0); day[3]=pixel(result,36,32);
+    world_scene=blocker(100,1,2,0xff);
+    frame(&scene,&depth,result,0); day[2]=pixel(result,36,32);
+    rolled_rival=upright; variant="rtsuncontact";
+    printf("day rival: sun %.4f of %.4f, shade %.4f of %.4f\n",day[0],day[2],day[1],day[3]);
+    CHECK(day[3]<day[2]-.2f && fabsf(day[1]/day[3]-high[0]/high[2])<.03f);
+    CHECK(day[0]>day[2]-day[3]);
+    lighting=&daylight; dusk=1;
     // Flat road, no mesh or decal. Roll about -Y. Move the two probes
     // over the same receiver so raster phase and clearance are identical.
     depth_image=nil;

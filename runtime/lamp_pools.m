@@ -334,7 +334,7 @@ void render_mw_lamp_pools(uint32_t scene_texture, uint32_t platform, const X360P
         static int enabled = -1;
         if (enabled < 0) {
             const char *s = getenv("NFS_MIRROR_LAMPS");
-            enabled = !s || strcmp(s, "off");
+            enabled = !s || (strcmp(s, "0") && strcasecmp(s, "off"));
         }
         if (!enabled) return;
     }

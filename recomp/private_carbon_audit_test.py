@@ -66,7 +66,8 @@ static void project(Cpu *c) {
     ++samples;
 }
 const char *app_start(int argc, char **argv) { return argc > 1 ? argv[1] : NULL; }
-static int world_choice_init(void) { return 0; } /* Standalone Carbon. */
+CarbonMapRect world_choice_map_rect(void) { return (CarbonMapRect){0}; }
+int world_choice_init(void) { return 0; } /* Standalone Carbon. */
 static void private_settings_init(void) {}
 static void lighting_mode_register(void) {}
 static void lighting_mode_load(void) {}

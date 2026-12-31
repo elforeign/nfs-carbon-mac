@@ -1885,6 +1885,13 @@ int main(int argc, char **argv) {
     settings_register_simulation();
     settings_init();                       // settings.c: the F10 menu's saved values, before anything reads its switch
     lighting_mode_load();
+#if NFS_GAME == NFS_GAME_MW
+    // Their constructors read these rows' switches before the saved menu choices were exported: read them again.
+    void daynight_configure(void), daynight_sky_configure(void), car_locallight_configure(void);
+    daynight_configure();
+    daynight_sky_configure();
+    car_locallight_configure();
+#endif
 #if NFS_GAME == NFS_GAME_PRIVATE
     private_track_overlay_init();
     private_world_init();
